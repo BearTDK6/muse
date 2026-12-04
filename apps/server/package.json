@@ -1,0 +1,1 @@
+{"description":"Company Poker Club API server (plain Node + TypeScript, zero dependencies for the MVP skeleton; NestJS adoption is tracked in docs/task-breakdown.md).","engines":{"node":">=22"},"name":"@company-poker-club/server","private":true,"scripts":{"start":"node src/index.ts"},"type":"module","version":"0.1.0"}

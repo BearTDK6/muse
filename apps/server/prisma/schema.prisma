@@ -1,0 +1,224 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// PRD §8 — main tables for the MVP. Kept as the schema source of truth;
+// the Prisma client and migrations are tracked in DB-01/DB-02/DB-03
+// (docs/task-breakdown.md).
+
+enum Role {
+  ADMIN
+  PLAYER
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum TournamentStatus {
+  DRAFT
+  REGISTRATION
+  CHECK_IN
+  STARTING
+  IN_PROGRESS
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum RegistrationStatus {
+  REGISTERED
+  CHECKED_IN
+  CANCELLED
+}
+
+enum TableStatus {
+  WAITING
+  PLAYING
+  CLOSED
+}
+
+enum HandStatus {
+  WAITING
+  PRE_FLOP
+  FLOP
+  TURN
+  RIVER
+  SHOWDOWN
+  HAND_COMPLETED
+}
+
+enum ActionType {
+  FOLD
+  CHECK
+  CALL
+  BET
+  RAISE
+  ALL_IN
+}
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  fullName     String
+  nickname     String?
+  avatarUrl    String?
+  department   String?
+  role         Role      @default(PLAYER)
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime  @default(now())
+  registrations TournamentRegistration[]
+  results      TournamentResult[]
+  actions      GameAction[]
+  messages     ChatMessage[]
+  points       UserPoints?
+  tournamentsCreated Tournament[] @relation("CreatedBy")
+}
+
+model Tournament {
+  id             String           @id @default(uuid())
+  name           String
+  description    String?
+  status         TournamentStatus @default(DRAFT)
+  maxPlayers     Int              @default(20)
+  startingChips  Int              @default(10000)
+  smallBlind     Int              @default(50)
+  bigBlind       Int              @default(100)
+  blindInterval  Int              @default(10) // minutes
+  startsAt       DateTime?
+  createdById    String
+  createdBy      User             @relation("CreatedBy", fields: [createdById], references: [id])
+  createdAt      DateTime         @default(now())
+  registrations  TournamentRegistration[]
+  tables         PokerTable[]
+  results        TournamentResult[]
+  messages       ChatMessage[]
+}
+
+model TournamentRegistration {
+  id           String             @id @default(uuid())
+  tournamentId String
+  userId       String
+  status       RegistrationStatus @default(REGISTERED)
+  registeredAt DateTime           @default(now())
+  tournament   Tournament @relation(fields: [tournamentId], references: [id])
+  user         User       @relation(fields: [userId], references: [id])
+
+  @@unique([tournamentId, userId])
+}
+
+model PokerTable {
+  id            String      @id @default(uuid())
+  tournamentId  String
+  tableNumber   Int
+  status        TableStatus @default(WAITING)
+  currentHandId String?
+  createdAt     DateTime    @default(now())
+  tournament    Tournament  @relation(fields: [tournamentId], references: [id])
+  seats         TableSeat[]
+  hands         Hand[]
+}
+
+model TableSeat {
+  id          String  @id @default(uuid())
+  tableId     String
+  userId      String
+  seatNumber  Int
+  chipBalance BigInt
+  isActive    Boolean @default(true)
+  table       PokerTable @relation(fields: [tableId], references: [id])
+  user        User       @relation(fields: [userId], references: [id])
+
+  @@unique([tableId, seatNumber])
+}
+
+model Hand {
+  id             String     @id @default(uuid())
+  tableId        String
+  handNumber     Int
+  dealerPosition Int
+  communityCards Json
+  potAmount      BigInt     @default(0)
+  status         HandStatus @default(WAITING)
+  startedAt      DateTime?
+  completedAt    DateTime?
+  table          PokerTable @relation(fields: [tableId], references: [id])
+  actions        GameAction[]
+}
+
+model GameAction {
+  id         String     @id @default(uuid())
+  handId     String
+  userId     String
+  actionType ActionType
+  amount     BigInt     @default(0)
+  sequence   Int
+  createdAt  DateTime   @default(now())
+  hand       Hand @relation(fields: [handId], references: [id])
+  user       User @relation(fields: [userId], references: [id])
+
+  @@unique([handId, sequence])
+}
+
+model TournamentResult {
+  id           String   @id @default(uuid())
+  tournamentId String
+  userId       String
+  finalRank    Int
+  finalChips   BigInt
+  pointsEarned Int
+  createdAt    DateTime @default(now())
+  tournament   Tournament @relation(fields: [tournamentId], references: [id])
+  user         User       @relation(fields: [userId], references: [id])
+
+  @@unique([tournamentId, userId])
+}
+
+model UserPoints {
+  id               String @id @default(uuid())
+  userId           String @unique
+  totalTournaments Int    @default(0)
+  totalWins        Int    @default(0)
+  totalPoints      Int    @default(0)
+  top3Finishes     Int    @default(0)
+  user             User   @relation(fields: [userId], references: [id])
+}
+
+model BlindLevel {
+  id           String @id @default(uuid())
+  tournamentId String
+  level        Int
+  smallBlind   Int
+  bigBlind     Int
+  durationMinutes Int @default(10)
+
+  @@unique([tournamentId, level])
+}
+
+model ChatMessage {
+  id           String   @id @default(uuid())
+  tournamentId String
+  tableId      String?
+  userId       String
+  content      String
+  isSystem     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  tournament   Tournament @relation(fields: [tournamentId], references: [id])
+  user         User       @relation(fields: [userId], references: [id])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  actorId   String
+  action    String
+  entity    String
+  entityId  String?
+  detail    Json?
+  createdAt DateTime @default(now())
+}

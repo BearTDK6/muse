@@ -1,0 +1,220 @@
+# Development Task Breakdown — small issues
+
+Source: PRD §14 (6-week roadmap) and the five follow-up deliverables named
+in issue #1. Each item below is one small, reviewable GitHub issue:
+title ready to paste, scope limited to one focused change, acceptance
+criteria checkable without reading the whole PRD.
+
+**Status: not yet created on GitHub** — this repo has no GitHub write
+access from the agent yet, so this file is the source of truth until the
+issues are created (see `SETUP-03`). When creating them, use the titles
+verbatim and the `agent` label.
+
+Conventions: `[Muse]` = dev task for the agent. A matching `[QA]` issue is
+created after each dev task lands, per the repo workflow.
+
+---
+
+## SETUP — Foundation (Week 1)
+
+### SETUP-01 — [Muse] Repo INIT: monorepo scaffold + poker-engine core
+- **Status: done in #1** (branch `muse/issue-1-init`).
+- Scope: workspaces, `packages/poker-engine` (deck, evaluator, seating,
+  blinds, points) with tests, server `/health`, docs.
+- Acceptance: `npm test` passes (20 tests); server answers `GET /health`.
+
+### SETUP-02 — [Muse] Docker + CI: build, test, lint on every PR
+- Scope: `Dockerfile` + `docker-compose.yml` (app + Postgres + Redis
+  optional), GitHub Actions workflow running `npm test`.
+- Acceptance: a PR with a failing test cannot merge; `docker compose up`
+  starts the server and answers `/health`.
+
+### SETUP-03 — [Muse] Create the GitHub issues from this breakdown
+- Scope: create one GitHub issue per item in this file (titles verbatim,
+  label `agent`), link each to #1, then mark this item done.
+- Acceptance: every open item below exists as a GitHub issue; this file
+  notes the created issue numbers. Blocked on: GitHub write access.
+
+## WEB-01 — [Muse] Scaffold Next.js web app with design tokens
+- Scope: `create-next-app` in `apps/web` (TypeScript, Tailwind), Inter
+  font, PRD §5.1 tokens (bg `#101713`, surface `#18231D`, primary
+  `#267A54`, text `#D6E7DA`), app shell + navigation (Dashboard,
+  Tournaments, Game Room, Leaderboard, Profile).
+- Acceptance: `npm run dev` renders the shell; tokens applied; no dead
+  placeholder pages beyond the shell.
+
+## DB — Database schema (Week 1)
+
+### DB-01 — [Muse] Prisma schema: users + tournaments + registrations
+- Scope: `users`, `tournaments`, `tournament_registrations` (unique
+  `(tournament_id, user_id)`), enums for role/status; migration runs.
+- Acceptance: migration applies cleanly on empty Postgres; unique email
+  and unique registration enforced by the DB.
+
+### DB-02 — [Muse] Prisma schema: tables, seats, hands, game actions
+- Scope: `poker_tables`, `table_seats` (unique seat per table),
+  `hands`, `game_actions` (sequence per hand); chip balance check
+  constraint (never negative).
+- Acceptance: migration applies; constraints reject a duplicate seat and
+  a negative chip balance.
+
+### DB-03 — [Muse] Prisma schema: results, points, chat, audit logs
+- Scope: `tournament_results`, `user_points`, `chat_messages`,
+  `blind_levels`, `audit_logs`.
+- Acceptance: migration applies; results table prevents recording the
+  same tournament result twice (unique `(tournament_id, user_id)`).
+
+## AUTH — Authentication & users (Week 1)
+
+### AUTH-01 — [Muse] Login with company email + JWT
+- Scope: `POST /api/auth/login`, email whitelist check, JWT issue,
+  `GET /api/users/me`.
+- Acceptance: whitelisted email logs in; non-whitelisted email is
+  rejected; `GET /api/users/me` requires a valid token.
+
+### AUTH-02 — [Muse] User profile + nickname/avatar
+- Scope: profile read/update, nickname + avatar URL, department field.
+- Acceptance: a player can update nickname/avatar; email is immutable.
+
+### AUTH-03 — [Muse] Admin user management (disable/enable)
+- Scope: admin-only list users, disable/enable account; disabled users
+  cannot log in.
+- Acceptance: disabled user gets a clear login error; admin actions are
+  written to `audit_logs`.
+
+## TRN — Tournament system (Week 2)
+
+### TRN-01 — [Muse] Admin tournament CRUD
+- Scope: `POST/GET/PATCH /api/tournaments` with config from PRD §Module 02
+  (name, max 20, starting chips 10,000, blinds, blind interval 10 min).
+- Acceptance: admin creates a tournament with defaults; validation
+  rejects max players > 20 or starting chips ≤ 0.
+
+### TRN-02 — [Muse] Tournament registration (once per user)
+- Scope: `POST /api/tournaments/:id/register`, capacity check (20 max),
+  duplicate registration rejected, cancel before start.
+- Acceptance: second registration returns a conflict, no duplicate row;
+  21st registration is rejected when full.
+
+### TRN-03 — [Muse] Waiting room + check-in + countdown
+- Scope: waiting-room screen (participants, ready state, countdown),
+  `POST /api/tournaments/:id/checkin`.
+- Acceptance: only registered players can check in; countdown shows
+  server time, not browser time.
+
+### TRN-04 — [Muse] Tournament start: lock list + auto table assignment
+- Scope: start transitions Draft → Starting, uses `balanceTables`
+  (20 → 4×5), assigns dealer buttons, creates `poker_tables` rows.
+- Acceptance: starting with 20 registered players creates 4 tables of 5;
+  registration closes at start.
+
+### TRN-05 — [Muse] Blind clock + pause/resume/cancel (admin)
+- Scope: server-side blind timer from `blindLevelAt`, admin
+  start/pause/resume/cancel endpoints, tournament status transitions.
+- Acceptance: blind level advances on server time while paused it does
+  not; cancel is only possible before/in progress with audit record.
+
+## ENG — Poker game engine (Week 3)
+
+### ENG-01 — [Muse] Betting rounds + legal-action validation
+- Scope: turn order, legal actions per street (Fold/Check/Call/Bet/Raise/
+  All-in), min-raise, server-side validation of every action.
+- Acceptance: an illegal action (e.g. Check when facing a bet) is
+  rejected with no state change; unit tests per street.
+
+### ENG-02 — [Muse] Pot manager: main pot, side pots, split pots
+- Scope: pot accumulation, side pots for uneven all-ins, split-pot
+  distribution on tied hands.
+- Acceptance: all-in scenarios from PRD §13.2 produce exact chip totals;
+  no chips created or lost (pot conservation test).
+
+### ENG-03 — [Muse] Hand state machine + showdown
+- Scope: `WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN →
+  HAND_COMPLETED → NEXT_HAND`, showdown via `bestHandFrom7`, early win
+  when all others fold.
+- Acceptance: a full hand plays through all streets; a single remaining
+  player wins immediately without board reveal.
+
+### ENG-04 — [Muse] Action timer + auto Check/Fold + elimination
+- Scope: 20s timer per turn, auto Check if legal else Fold, elimination
+  when chips hit 0, final-table merge between hands only.
+- Acceptance: timeout auto-plays the correct fallback; eliminated player
+  leaves the table; merge never happens mid-hand.
+
+## WS — Realtime gameplay (Week 4)
+
+### WS-01 — [Muse] Socket.IO gateway: auth + rooms + game state snapshot
+- Scope: JWT validation on connect, tournament/table rooms, `game:state`
+  with private/public split (hole cards owner-only, deck never sent).
+- Acceptance: unauthenticated socket is rejected; a player receives only
+  their own hole cards in the snapshot.
+
+### WS-02 — [Muse] Realtime action broadcast + idempotency
+- Scope: `game:action` → validate → `game:action_updated` broadcast,
+  idempotency key prevents double-processing.
+- Acceptance: replaying the same action key changes nothing; all table
+  members see the update within the 200 ms target on LAN.
+
+### WS-03 — [Muse] Disconnect / reconnect with 60s grace
+- Scope: keep seat + chips on disconnect, `game:reconnect` returns the
+  latest snapshot, no action replay, timer auto-plays after grace.
+- Acceptance: refresh mid-hand restores the exact state; chips unchanged.
+
+### WS-04 — [Muse] Poker table UI (game room)
+- Scope: table, seats, hole/community cards, pot, blinds, dealer button,
+  action panel (Fold/Check/Call/Raise), 20s timer — PRD §5.3 Screen 4.
+- Acceptance: a player can complete a hand from the UI; timer and pot are
+  always visible; chat does not cover the table.
+
+## CHAT — Chat (Week 5)
+
+### CHAT-01 — [Muse] Table chat + tournament chat (realtime)
+- Scope: `chat:send` / `chat:new_message`, table-scoped and
+  tournament-scoped rooms, history, timestamps, avatars.
+- Acceptance: table chat is visible only at that table; tournament chat
+  reaches all players; history loads on join.
+
+### CHAT-02 — [Muse] Chat moderation: mute + rate limit + length limit
+- Scope: admin mute, per-user rate limit, message length limit, input
+  sanitization; chat failure never blocks gameplay.
+- Acceptance: muted user cannot send; spam burst is throttled; killing
+  the chat path leaves the game running.
+
+## LB — Leaderboard (Week 5)
+
+### LB-01 — [Muse] Tournament completion: champion + fixed points
+- Scope: on last player standing, close tournament, record results once,
+  award points via `pointsForRank`, tie-break by later elimination.
+- Acceptance: points match the PRD table; re-running completion changes
+  nothing (idempotent).
+
+### LB-02 — [Muse] Leaderboard UI: tournament + global, filters
+- Scope: current-tournament / monthly / all-time tabs, filters by
+  tournament, month, department (PRD §5.3 Screen 5).
+- Acceptance: global board aggregates points across tournaments;
+  filters change the list.
+
+## ADMIN — Admin dashboard (Week 5)
+
+### ADMIN-01 — [Muse] Admin dashboard: stats + live tables + history
+- Scope: totals (employees, online, active/completed tournaments),
+  live table view, tournament history, game logs.
+- Acceptance: admin sees live tables and can open any finished
+  tournament's history.
+
+## QA — Testing & release (Week 6)
+
+### QA-01 — [Muse] Game-engine test pack (PRD §13.2)
+- Scope: hand rankings, best-of-7, side pots, split pots, dealer/blind
+  rotation, betting rounds, all-in, showdown, elimination.
+- Acceptance: every case in PRD §13.2 has a test; suite passes in CI.
+
+### QA-02 — [Muse] 20-player realtime simulation test
+- Scope: scripted 20 concurrent connections, register + play across
+  4 tables, chat, disconnect/reconnect, browser refresh mid-hand.
+- Acceptance: simulation completes without state corruption or lost chips.
+
+### QA-03 — [Muse] Security review: auth, WS, anti-cheat checks
+- Scope: role guards on admin endpoints, WS room permission checks,
+  no deck/chip mutation from client, audit log coverage.
+- Acceptance: checklist from PRD §10 passes; findings filed as issues.
