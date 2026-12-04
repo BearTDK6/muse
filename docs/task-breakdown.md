@@ -44,7 +44,7 @@ created after each dev task lands, per the repo workflow.
   notes the created issue numbers. Blocked on: GitHub write access.
 
 ## WEB-01 — [Muse] Scaffold Next.js web app with design tokens
-- **Status: dev-done** (dev commit `4689725`, branch `muse/web-01-nextjs-web`, merged to `main` 2026-12-04; chờ QA ở lần chạy sau).
+- **Status: qa-passed** (dev commit `4689725`, branch `muse/web-01-nextjs-web`, merged to `main` 2026-12-04; QA ĐẠT 2026-12-04 [QA] #3 nội bộ: `npm ci` + lint + typecheck + `next build` + `npm test` 20/20 từ clone sạch, dev server 5 route → 200, 4 token PRD §5.1 có trong CSS build, Inter qua `next/font/google`, CI run `47377757101` trên `main` `2c5069c` xanh cả 2 job).
 - Scope: `create-next-app` in `apps/web` (TypeScript, Tailwind), Inter
   font, PRD §5.1 tokens (bg `#101713`, surface `#18231D`, primary
   `#267A54`, text `#D6E7DA`), app shell + navigation (Dashboard,
