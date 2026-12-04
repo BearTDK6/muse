@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1
+
+# Company Poker Club — API server image.
+# Node 24 runs the TypeScript server directly (type stripping), so the
+# runtime image needs no build step; the poker-engine workspace is copied
+# alongside the server for the `import` in later tasks (TRN/ENG).
+# The web client (apps/web) is NOT baked in yet — WEB-01 adds its build.
+
+FROM node:24-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+COPY packages/poker-engine/package.json packages/poker-engine/
+# Production dependencies only; dev tools (typescript, eslint) run in CI,
+# not in the image. No runtime dependencies yet — this still validates the
+# workspace install and keeps the image ready for DB-01 (Prisma client).
+RUN npm ci --omit=dev --ignore-scripts
+
+FROM node:24-alpine AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY apps/server ./apps/server
+COPY packages/poker-engine ./packages/poker-engine
+USER node
+EXPOSE 3001
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
+  CMD wget -qO- http://127.0.0.1:3001/health || exit 1
+CMD ["node", "apps/server/src/index.ts"]

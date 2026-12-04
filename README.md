@@ -29,9 +29,25 @@ step for the engine and server skeleton).
 
 ```bash
 npm test            # poker-engine test suite (20 tests)
+npm run lint        # ESLint (JS + TS recommended sets)
+npm run typecheck   # tsc --noEmit per workspace
 npm run server      # start the API skeleton on http://localhost:3001
 curl localhost:3001/health
 ```
+
+## Docker & CI
+
+```bash
+docker compose up            # app on :3001 + Postgres on :5432
+docker compose --profile cache up   # also starts Redis on :6379
+curl localhost:3001/health
+```
+
+CI (`.github/workflows/ci.yml`) runs on every PR: `npm ci`, lint,
+typecheck, tests, plus a Docker image build and a `docker compose up`
+smoke test against `/health`. To make a failing test actually block a
+merge, enable branch protection on `main` requiring the `test` and
+`docker` status checks (repo Settings → Branches; needs admin).
 
 ## Layout
 
