@@ -44,12 +44,18 @@ created after each dev task lands, per the repo workflow.
   notes the created issue numbers. Blocked on: GitHub write access.
 
 ## WEB-01 — [Muse] Scaffold Next.js web app with design tokens
+- **Status: dev-done** (dev commit `42e2556`, branch `muse/web-01-nextjs-web`, merged to `main` 2026-12-04; chờ QA ở lần chạy sau).
 - Scope: `create-next-app` in `apps/web` (TypeScript, Tailwind), Inter
   font, PRD §5.1 tokens (bg `#101713`, surface `#18231D`, primary
   `#267A54`, text `#D6E7DA`), app shell + navigation (Dashboard,
   Tournaments, Game Room, Leaderboard, Profile).
 - Acceptance: `npm run dev` renders the shell; tokens applied; no dead
   placeholder pages beyond the shell.
+- Ghi chú dev: Next 16.5 + Tailwind v4, App Router, `src/` dir; tokens
+  qua `@theme` trong `globals.css` (đã kiểm trong CSS build);
+  5 route đều 200 từ dev server, `next build` pass; các page dùng
+  empty state trung thực (chưa có backend). Web chưa bake vào image
+  Docker — follow-up khi có page có dữ liệu thật.
 
 ## DB — Database schema (Week 1)
 

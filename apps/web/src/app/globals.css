@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+/*
+ * Company Poker Club — design tokens (PRD §5.1).
+ * Minimal Dark Gaming Dashboard: no casino glare, no gold overload.
+ */
+@theme {
+  --color-background: #101713;
+  --color-surface: #18231d;
+  --color-surface-raised: #1f2d26;
+  --color-primary: #267a54;
+  --color-primary-hover: #2e9166;
+  --color-text: #d6e7da;
+  --color-text-muted: #8fa89a;
+  --color-border: #26372e;
+
+  /* Semantic colors (PRD §5.1) */
+  --color-success: #34a853;
+  --color-warning: #e0a63c;
+  --color-danger: #d64545;
+  --color-info: #4f8fc7;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+  background: var(--color-background);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-weight: 400;
+}
+
+/* Tabular numbers for chips, timers and rankings (PRD §5.1). */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
