@@ -24,7 +24,7 @@ created after each dev task lands, per the repo workflow.
 - Acceptance: `npm test` passes (20 tests); server answers `GET /health`.
 
 ### SETUP-02 — [Muse] Docker + CI: build, test, lint on every PR
-- **Status: dev-done** (commit `62f71df`, branch `muse/setup-02-docker-ci`, merged to `main` 2026-12-04; chờ QA ở lần chạy sau).
+- **Status: qa-passed** (dev commit `62f71df`, branch `muse/setup-02-docker-ci`, merged to `main` 2026-12-04; QA ĐẠT 2026-12-04 23:25 +07 — xem checkpoint `[QA] #2`).
 - Scope: `Dockerfile` + `docker-compose.yml` (app + Postgres + Redis
   optional), GitHub Actions workflow running `npm test`.
 - Acceptance: a PR with a failing test cannot merge; `docker compose up`
