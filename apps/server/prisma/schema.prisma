@@ -9,9 +9,12 @@ datasource db {
 
 // PRD §8 — main tables for the MVP. Kept as the schema source of truth;
 // migrations are staged per task: 0001 (DB-01) covers users, tournaments
-// and registrations; DB-02/DB-03 add the remaining models in later
-// migrations. NOTE (DB-03): BlindLevel.tournamentId has no relation field
-// yet — add the FK + back-relation when DB-03 lands its migration.
+// and registrations; 0002 (DB-02) covers tables, seats, hands and game
+// actions, including the raw-SQL CHECK `chipBalance >= 0` on TableSeat
+// (Prisma 6.19 has no @@check attribute, so the constraint lives in the
+// migration SQL, not in this file); DB-03 adds the remaining models in a
+// later migration. NOTE (DB-03): BlindLevel.tournamentId has no relation
+// field yet — add the FK + back-relation when DB-03 lands its migration.
 
 enum Role {
   ADMIN
@@ -126,6 +129,8 @@ model PokerTable {
   tournament    Tournament  @relation(fields: [tournamentId], references: [id])
   seats         TableSeat[]
   hands         Hand[]
+
+  @@unique([tournamentId, tableNumber])
 }
 
 model TableSeat {
@@ -133,6 +138,8 @@ model TableSeat {
   tableId     String
   userId      String
   seatNumber  Int
+  // DB-02: never negative — enforced by a CHECK constraint in migration
+  // 0002 (raw SQL; Prisma 6.19 has no @@check attribute).
   chipBalance BigInt
   isActive    Boolean @default(true)
   table       PokerTable @relation(fields: [tableId], references: [id])
@@ -153,6 +160,8 @@ model Hand {
   completedAt    DateTime?
   table          PokerTable @relation(fields: [tableId], references: [id])
   actions        GameAction[]
+
+  @@unique([tableId, handNumber])
 }
 
 model GameAction {
