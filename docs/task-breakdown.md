@@ -64,6 +64,8 @@ created after each dev task lands, per the repo workflow.
   `(tournament_id, user_id)`), enums for role/status; migration runs.
 - Acceptance: migration applies cleanly on empty Postgres; unique email
   and unique registration enforced by the DB.
+- Status: dev-done — commit `622e3ef` (branch
+  `muse/db-01-prisma-users-tournaments`); chờ QA ở lần chạy sau.
 
 ### DB-02 — [Muse] Prisma schema: tables, seats, hands, game actions
 - Scope: `poker_tables`, `table_seats` (unique seat per table),
