@@ -14,10 +14,15 @@ COPY package.json package-lock.json ./
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY packages/poker-engine/package.json packages/poker-engine/
+COPY apps/server/prisma apps/server/prisma
 # Production dependencies only; dev tools (typescript, eslint) run in CI,
-# not in the image. No runtime dependencies yet — this still validates the
-# workspace install and keeps the image ready for DB-01 (Prisma client).
-RUN npm ci --omit=dev --ignore-scripts
+# not in the image. No --ignore-scripts: Prisma needs its install scripts
+# to download the query/schema engine binaries, and @prisma/client
+# postinstall generates the client from the schema copied above.
+# The Prisma CLI itself ships in the image (apps/server dependency) so the
+# entrypoint can run `prisma migrate deploy` on container start (DB-01).
+RUN npm ci --omit=dev
+RUN npx prisma generate --schema apps/server/prisma/schema.prisma
 
 FROM node:24-alpine AS runtime
 ENV NODE_ENV=production
@@ -29,4 +34,4 @@ USER node
 EXPOSE 3001
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
   CMD wget -qO- http://127.0.0.1:3001/health || exit 1
-CMD ["node", "apps/server/src/index.ts"]
+CMD ["sh", "apps/server/docker-entrypoint.sh"]

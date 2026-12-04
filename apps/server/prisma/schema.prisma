@@ -8,8 +8,10 @@ datasource db {
 }
 
 // PRD §8 — main tables for the MVP. Kept as the schema source of truth;
-// the Prisma client and migrations are tracked in DB-01/DB-02/DB-03
-// (docs/task-breakdown.md).
+// migrations are staged per task: 0001 (DB-01) covers users, tournaments
+// and registrations; DB-02/DB-03 add the remaining models in later
+// migrations. NOTE (DB-03): BlindLevel.tournamentId has no relation field
+// yet — add the FK + back-relation when DB-03 lands its migration.
 
 enum Role {
   ADMIN
@@ -75,6 +77,7 @@ model User {
   createdAt    DateTime  @default(now())
   registrations TournamentRegistration[]
   results      TournamentResult[]
+  seats        TableSeat[]
   actions      GameAction[]
   messages     ChatMessage[]
   points       UserPoints?

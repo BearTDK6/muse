@@ -30,6 +30,9 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      # Prisma schema must stay valid; validate needs DATABASE_URL set
+      # (config load only — no DB connection is made).
+      - run: DATABASE_URL=postgresql://poker:poker@localhost:5432/pokerclub npm run db:validate -w @company-poker-club/server
 
   docker:
     name: docker build + compose smoke test

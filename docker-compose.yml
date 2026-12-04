@@ -1,7 +1,8 @@
 # Company Poker Club — local stack.
 #   docker compose up          -> app (http://localhost:3001) + Postgres
 #   docker compose --profile cache up -> also starts Redis (optional)
-# The server does not connect to Postgres/Redis yet (DB-01 wires Prisma);
+# The server runs `prisma migrate deploy` on start (DB-01) before serving;
+# it does not query Postgres via Prisma Client yet (that lands with AUTH/TRN).
 # DATABASE_URL is already passed through so later tasks need no compose change.
 services:
   app:
