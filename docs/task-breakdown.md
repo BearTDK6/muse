@@ -75,6 +75,13 @@ created after each dev task lands, per the repo workflow.
   constraint (never negative).
 - Acceptance: migration applies; constraints reject a duplicate seat and
   a negative chip balance.
+- Status: dev-done — commit `c413b40`, 2026-12-05; migration
+  `20261205001712_db02_tables_seats_hands_actions` deploy sạch trên
+  Postgres 16 trống (DB-01 + DB-02, re-deploy idempotent); duplicate seat
+  → 23505, negative chipBalance → 23514 (CHECK
+  `TableSeat_chipBalance_non_negative`), duplicate action sequence /
+  tableNumber / handNumber → 23505, FK user lạ → 23503; `npm test` 35/35;
+  issue GitHub #3.
 
 ### DB-03 — [Muse] Prisma schema: results, points, chat, audit logs
 - Scope: `tournament_results`, `user_points`, `chat_messages`,
