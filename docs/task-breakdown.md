@@ -375,10 +375,58 @@ created after each dev task lands, per the repo workflow.
   Live script QA mới: `/home/hatch/live-qa-trn04.sh`.
 
 ### TRN-05 — [Muse] Blind clock + pause/resume/cancel (admin)
+- Status: **dev-done** (2026-12-05 12:52 +07) — Issue GitHub #12 (dev,
+  đang mở); QA issue chưa tạo (sẽ tạo sau khi comment/đóng #12). Dev
+  commit `1b5c015`, branch `muse/trn-05-blind-clock`, đã merge/push lên
+  `main` (xác nhận `git ls-remote`, `main` ở `1b5c015`).
 - Scope: server-side blind timer from `blindLevelAt`, admin
   start/pause/resume/cancel endpoints, tournament status transitions.
 - Acceptance: blind level advances on server time while paused it does
   not; cancel is only possible before/in progress with audit record.
+- Dev: `POST /api/admin/tournaments/:id/begin` (chỉ STARTING →
+  IN_PROGRESS, neo `blindClockStartedAt` = giờ server, reset pause;
+  khác → 409 `tournament_not_beginable`), `POST .../pause` (chỉ
+  IN_PROGRESS → PAUSED, ghi `pausedAt` đóng băng đồng hồ; khác → 409
+  `tournament_not_pausable`), `POST .../resume` (chỉ PAUSED →
+  IN_PROGRESS, cộng `now - pausedAt` vào `pausedDurationMs`, xóa
+  `pausedAt`; khác → 409 `tournament_not_resumable`), `POST .../cancel`
+  (từ DRAFT/REGISTRATION/CHECK_IN/STARTING/IN_PROGRESS/PAUSED →
+  CANCELLED; COMPLETED/CANCELLED → 409 `tournament_not_cancellable`),
+  `GET /api/tournaments/:id/clock` (mọi user đã đăng nhập: `started`,
+  `paused`, `elapsedMs` trừ pause, `level`/`smallBlind`/`bigBlind`
+  theo `blindLevelAt(elapsed, blindInterval)`, `levelEndsAt` khi đang
+  chạy, `levelRemainingMs` đóng băng khi pause, `serverTime`; chưa
+  begin → level 1, elapsed 0). Cả 4 endpoint admin ghi audit
+  (`tournament.begin`/`pause`/`resume`/`cancel`, detail có
+  `previousStatus`/`newStatus`, resume thêm `pausedMs`). Migration
+  `20261205123100_trn05_blind_clock` thêm `blindClockStartedAt`/
+  `pausedAt`/`pausedDurationMs` vào `Tournament` (schema.prisma +
+  `TournamentRecord`/`PublicTournament` + `TournamentStore.
+  updateBlindClock` cho cả in-memory và Prisma). `blind-clock.ts` mới
+  (`computeBlindClock` thuần: elapsed = now - startedAt -
+  pausedDurationMs - pause hiện tại; `blindLevelAt` trong engine thêm
+  tham số `levelDurationMinutes` tùy chọn, mặc định 10 nên không đổi
+  hành vi cũ). `docs/api-contract.md` §1.8. Test mới
+  `trn-05.test.ts` (3 unit `computeBlindClock` + 5 HTTP) +
+  `migration-trn05.test.ts` (3 test tĩnh); `npm test` 98/98;
+  lint/typecheck pass; `db:validate` valid. Live dev trên Postgres 16
+  trống `pokerclub_trn05` (script `/home/hatch/live-dev-trn05.sh`,
+  secret qua env caller): migrate deploy sạch + re-deploy idempotent;
+  51/51 check pass (clock chưa begin → level 1/elapsed 0, begin 200 →
+  IN_PROGRESS + neo đồng hồ, begin lần 2 → 409, pause trước begin →
+  409, level 1 → 2 sau 65s với `blindInterval`=1 (blinds 100/200),
+  pause → elapsed/remaining đóng băng y hệt sau 3s, resume →
+  `pausedDurationMs` ≥ 3000, cancel DRAFT + IN_PROGRESS → 200 + audit
+  đúng 2 row, player 403/anon 401/lạ 404, DB đúng 1 row audit mỗi
+  begin/pause/resume + 2 cancel). Bẫy: (1) VM reset lại làm mất
+  Postgres 16 + `/tmp/pg-minimal.sources` — cài lại qua apt
+  (`postgresql-16`, `apt-get update` mất ~11 phút do tải full lists
+  72.6 MB qua proxy chậm 106 kB/s; lần sau nên dùng sources tối giản),
+  start cluster `main` port 5432, tạo lại role `poker`. (2) Script live
+  quên export `PORT` nên server chạy mặc định 3001 thay vì 3105 — lần
+  chạy đầu 45/51 fail giả với 000; đã fix bằng `PORT="$PORT"` trong
+  lệnh start server. Chưa có nút Begin/Pause/Resume/Cancel trên web —
+  follow-up cho WS-04/ADMIN-01.
 
 ## ENG — Poker game engine (Week 3)
 
