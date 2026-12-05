@@ -214,8 +214,10 @@ created after each dev task lands, per the repo workflow.
   duplicate registration rejected, cancel before start.
 - Acceptance: second registration returns a conflict, no duplicate row;
   21st registration is rejected when full.
-- Status: **dev-done** (2026-12-05 11:35 +07) — Issue GitHub #9 (dev,
-  đã đóng); QA issue #36 đang chờ QA.
+- Status: **qa-passed** (2026-12-05 11:52 +07) — Issue GitHub #9 (dev,
+  đã đóng); QA issue #36 đã comment kết quả + đóng. Dev commit `0848aba`,
+  QA fix commit `3e36979` (sửa 2 lỗi typecheck do QA phát hiện, xem ghi chú
+  QA bên dưới); `main` ở `3e36979` lúc QA xong (chưa gồm commit docs này).
 - Dev: `POST /api/tournaments/:id/register` (201; đăng ký lần 2 → 409
   `already_registered`, đủ `maxPlayers` → 409 `tournament_full`, đăng ký
   khi đã CHECK_IN trở đi → 409 `registration_closed`), `DELETE
@@ -240,6 +242,30 @@ created after each dev task lands, per the repo workflow.
   `tournament_full`, cancel → 200 rồi đăng ký lại 201 đúng row cũ,
   CHECK_IN → 409 `registration_closed`, cancel trong CHECK_IN 200,
   STARTING → cancel 409, anon 401/unknown 404.
+- QA (2026-12-05 11:52 +07, clone `/home/hatch/qa-db-02` ở `main`
+  `dfac1cf`): `npm ci` pass; lint exit 0 (đo đúng, không qua pipe),
+  typecheck lúc đầu FAIL — phát hiện 2 lỗi dev: (1) CI run `47479441231`
+  trên `dfac1cf` failure, job test fail ở bước typecheck, annotation
+  `Parameter 'tx' implicitly has an 'any' type` tại `db.ts:218`; (2)
+  typecheck local với client thật báo `db.ts:113` TS2322 (audit `detail`
+  `Record<string, unknown>` không gán được cho Prisma Json input).
+  Nguyên nhân gốc: `npm ci` chỉ để lại stub client (`PrismaClient: any`)
+  vì postinstall generate không tìm thấy schema ở root monorepo — dưới
+  stub, `$transaction` không có contextual type nên `tx` thành implicit
+  any. QA đã sửa trong cùng lần chạy, commit `3e36979`: annotate
+  `tx: Prisma.TransactionClient`, JSON round-trip cho audit `detail`,
+  thêm bước `prisma generate` vào CI trước typecheck. Sau fix:
+  typecheck exit 0 cả với client thật lẫn stub, lint 0, `npm test`
+  71/71, `prisma migrate deploy` sạch trên Postgres 16 trống
+  `pokerclub_qa_trn02` + re-deploy idempotent, live 53/53 check pass
+  (đăng ký 201 đúng shape không lộ email, lần 2 → 409, đủ 20 người rồi
+  người 21 → 409, cancel 200 + đăng ký lại đúng row cũ, cancel lần 2 →
+  404, CHECK_IN → 409 / cancel trong CHECK_IN 200 / sau STARTING → 409,
+  anon 401, tournament lạ 404, list total 20 + cũ nhất trước, đúng 23
+  row trong DB không duplicate); server smoke `/health` 200, route lạ
+  404; CI run `47480226341` trên `3e36979` completed/success, cả 2 job
+  xanh. Bài học: đo exit code KHÔNG qua pipe (`$?` sau pipe là của
+  `tail`); lần QA TRN-02 đầu đã đo sai lint/typecheck vì pipe.
 
 ### TRN-03 — [Muse] Waiting room + check-in + countdown
 - Scope: waiting-room screen (participants, ready state, countdown),
