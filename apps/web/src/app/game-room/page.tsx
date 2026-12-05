@@ -1,11 +1,18 @@
+import { Suspense } from 'react';
+import GameRoomLoader from '@/components/GameRoomLoader';
+
+/**
+ * WS-04 — poker table UI (PRD §5.3 Screen 4).
+ *
+ * `useSearchParams` is runtime data, so the read lives in the client
+ * component behind a `<Suspense>` boundary — the static shell ships
+ * instantly and the room streams in (see the tournaments/[id] page for
+ * the same pattern).
+ */
 export default function GameRoomPage() {
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4">
-      <h1 className="text-2xl font-semibold tracking-tight">Game Room</h1>
-      <p className="text-sm text-text-muted">
-        No active table yet. Once a tournament starts, your table, cards,
-        pot and action panel will live here (WS-04).
-      </p>
-    </div>
+    <Suspense fallback={<p className="text-sm text-text-muted">Loading the game room…</p>}>
+      <GameRoomLoader />
+    </Suspense>
   );
 }

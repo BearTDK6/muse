@@ -445,8 +445,17 @@ On success the server stores the new hand and broadcasts
 The broadcast carries the *public* hand view only — no hole cards, no
 deck — so every member of the room, including the actor and admin
 spectators, sees the same update (target: within 200 ms on LAN). An
-action that ends the hand early (everyone else folded) additionally
-broadcasts `game:hand_completed` with `winnerId` and `payouts`.
+action that ends the hand additionally broadcasts
+`game:hand_completed` with `winnerId` and `payouts` — both for an
+early win (everyone else folded, `winnerId` set) and for a showdown
+finish. The engine separates "run the showdown" from "mark the hand
+complete", so the gateway completes the hand (`completeHand`) when an
+action — or a turn-timeout auto-play (WS-03) — runs the showdown out:
+the `action_updated` then carries phase `hand-completed` with the
+showdown results, and `game:hand_completed` follows with
+`winnerId: null` and the payouts (every payout recipient is a winner).
+Before this fix (WS-04 live dev) a showdown hand stayed at phase
+`showdown` forever and no completion was broadcast.
 
 Idempotency: the key is bound to (table, player, hand number). Replaying
 a key answers with the stored ack result plus `duplicate: true` and
@@ -501,6 +510,54 @@ instead of firing — the timer only auto-plays *after* grace. A player
 who reconnects after their turn deadline slipped by gets a fresh full
 turn instead of being auto-played the instant they return.
 
+### WS-04 — poker table UI (game room)
+
+**WS-04 implemented (2026-12-05):** the web game room
+(`apps/web/src/app/game-room/page.tsx`, `GameRoomLoader` +
+`PokerTable`) drives the whole hand from the UI over the gateway above
+— no new server events. Entry points: `/game-room?tableId=<id>`,
+`/game-room?tournamentId=<id>` (resolves the viewer's seat through
+`GET /api/tournaments/:id/tables` + `GET /api/users/me`), or plain
+`/game-room`, which lists the live tournaments. The waiting room links
+here once the tournament is STARTING / IN_PROGRESS.
+
+Client flow: connect with the JWT (`auth: { token }`) → `game:join_table`
+(after a dropped socket, `game:reconnect` instead — WS-03) → render
+each `game:state` snapshot, `game:hand_started`,
+`game:action_updated` (public view — the client's hole cards are kept
+from the last `game:state` of the same hand) and `game:hand_completed`.
+The room shows the table, seats (viewer at the bottom), hole and
+community cards, pot, blinds, dealer button, disconnect grace badges,
+a table-activity feed, and the action panel. Admins also get a
+Start hand / Deal next hand button (`game:start_hand`); spectators see
+the table read-only.
+
+Action panel rules (derived from the public hand view; the gateway
+still re-validates every action through the engine and the UI surfaces
+the server's error code on rejection):
+- Fold is always offered on the viewer's turn; Check when nothing to
+  call (`toCall = 0`); Call `min(toCall, stack)` when facing a bet.
+- Bet (no bet yet this street) opens at the big blind; Raise defaults
+  to `currentBet + bigBlind` — the exact minimum raise (last raise
+  size) is not in the public view, so the server enforces it
+  (`raise_too_small`); All-in sends `all-in` with no amount.
+- `currentBet` is the largest `bet` on the street; amounts are
+  raise-to totals; every `game:action` carries a fresh
+  `idempotencyKey` (`crypto.randomUUID()`) and `handId` =
+  `String(handNumber)`.
+
+Turn timer: the gateway arms 20s per turn but sends no deadline, so
+the UI counts 20s down from the `serverTime` of the last state update
+(clock offset = `serverTime - Date.now()`), resetting on every new
+state, and shows "time up — auto-play pending" at 0 until the server
+broadcasts the auto-play. Pot and timer are always visible — pot and
+timer sit in the centre of the table and are repeated in the action
+panel header.
+
+Chat is not part of WS-04: the room reserves a docked chat panel in
+the side column ("Chat arrives with CHAT-01") so chat can never cover
+the table (PRD §5.3 Screen 4).
+
 ### WS-01 — `game:state` snapshot
 
 ```json
@@ -540,7 +597,7 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | `game:hand_started` | New hand — WS-02 |
 | `game:action_updated` | Action update — WS-02 |
 | `game:community_cards` | Board update |
-| `game:hand_completed` | Hand result — WS-02 (early win; showdown results ride on `game:action_updated`) |
+| `game:hand_completed` | Hand result — WS-02 (early win or showdown finish; at a showdown `winnerId` is null and `payouts` carry the winners) |
 | `game:player_disconnected` | A seated player dropped; grace window (`disconnectedAt`, `graceEndsAt`) — WS-03 |
 | `game:player_reconnected` | A dropped player resumed their session — WS-03 |
 | `game:player_eliminated` | Player eliminated |

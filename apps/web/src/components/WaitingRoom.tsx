@@ -289,6 +289,19 @@ export default function WaitingRoom({ tournamentId }: Readonly<{ tournamentId: s
         )}
       </section>
 
+      {(tournament.status === 'STARTING' || tournament.status === 'IN_PROGRESS') && (
+        <section className="rounded-lg border border-primary/40 bg-primary/10 p-5">
+          <h2 className="mb-1 text-base font-semibold">The tournament has started</h2>
+          <p className="text-sm text-text-muted">Your table is ready — cards, pot and the action panel are in the game room.</p>
+          <a
+            href={`/game-room?tournamentId=${tournament.id}`}
+            className="mt-3 inline-block rounded-md bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover"
+          >
+            Open my table
+          </a>
+        </section>
+      )}
+
       <section className="rounded-lg border border-border bg-surface p-5">
         <h2 className="mb-3 text-base font-semibold">Participants</h2>
         {data.participants.length === 0 ? (

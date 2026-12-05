@@ -396,17 +396,23 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         armTurnTimer(tableId, hand);
         return;
       }
-      gameStates.setHand(tableId, result.state);
+      // A timeout that runs the showdown out leaves the hand in phase
+      // `showdown` — the engine separates "run the showdown" from "mark
+      // the hand complete". Complete it here so the room hears the
+      // result exactly like an early win (see the `game:action` path).
+      let state = result.state;
+      if (state.phase === 'showdown') state = completeHand(state);
+      gameStates.setHand(tableId, state);
       broadcastActionUpdated(
         tableId,
-        result.state,
+        state,
         { playerId: timer.playerId, type: result.action?.type },
         { timeout: true },
       );
-      if (result.state.phase === 'hand-completed') {
-        broadcastHandCompleted(tableId, result.state);
+      if (state.phase === 'hand-completed') {
+        broadcastHandCompleted(tableId, state);
       }
-      armTurnTimer(tableId, result.state);
+      armTurnTimer(tableId, state);
     });
   }
 
@@ -767,6 +773,14 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
             }
             throw error;
           }
+          // An action that runs the showdown out leaves the hand in
+          // phase `showdown` — the engine separates "run the showdown"
+          // from "mark the hand complete". Complete it here so the room
+          // hears the result (and `game:hand_completed` below fires)
+          // exactly like an early win; otherwise a showdown hand would
+          // sit at `showdown` forever and the table UI could never show
+          // it as completed or deal the next hand (WS-04 live dev).
+          if (next.phase === 'showdown') next = completeHand(next);
           gameStates.setHand(tableId, next);
           const actionEcho: Record<string, unknown> = { playerId: userId, type: actionType };
           if (amount !== undefined) actionEcho['amount'] = amount;
