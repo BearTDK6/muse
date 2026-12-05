@@ -1250,6 +1250,73 @@ created after each dev task lands, per the repo workflow.
   Playwright trên VM) — QA kiểm render UI nếu cần.
 
 ### QA-03 — [Muse] Security review: auth, WS, anti-cheat checks
+- Status: **dev-done** (dev commit TBD, issue QA TBD) —
+  Issue GitHub #28 (dev, đã đóng); QA issue TBD (đã tạo).
 - Scope: role guards on admin endpoints, WS room permission checks,
   no deck/chip mutation from client, audit log coverage.
 - Acceptance: checklist from PRD §10 passes; findings filed as issues.
+- Dev notes: `apps/server/test/qa-03.test.ts` mới (11 test, 11/11 × 10
+  lần chạy): auth — token thiếu/sai secret/hết hạn/giả payload →
+  401, login ngoài whitelist → 403, token ký cho user không tồn tại
+  → WS `connect_error`; admin-guard matrix — 12 admin endpoint ×
+  anon 401 / player 403 / admin qua guard; WS rooms — chưa đăng ký
+  không vào được tournament room (`not_registered`), chưa ngồi không
+  vào được table room (`not_seated`), admin spectator nhận snapshot
+  với `holeCards: null`, không `deck` ở bất kỳ payload nào; WS
+  actions — admin không act được (`not_seated`), người chưa tới lượt
+  không act được (`not_your_turn`) kể cả khi giả `userId` trong
+  payload, action kèm field chèn thêm (`chips`/`chipBalance`/`deck`/
+  `holeCards`) chỉ áp dụng phần hợp lệ (call 100 → pot 150→250, chip
+  9900, người khác không đổi); no client mutation — PATCH /me bỏ qua
+  `role`/`status`/`chipBalance`, PATCH tournament với `status` → 400
+  và status vẫn DRAFT, route seat/chip không tồn tại → 404, profile
+  công khai không lộ email/status; chat — rate limit 10 tin/10s (tin
+  11 → `rate_limited` + `retryAfterMs`), ký tự điều khiển bị strip,
+  markup lưu nguyên dạng text, >500 ký tự → `message_too_long`, chỉ
+  admin mute được (player → `forbidden`), người bị mute gửi →
+  `muted` và không broadcast; RNG — `shuffleDeck` là hoán vị 52 lá
+  (5200 lần xào, mỗi lá về đầu ~100 lần trong [55,145]), source dùng
+  `node:crypto randomInt`, không `Math.random`; audit — create/edit
+  tournament, disable/enable user, start, mute/unmute đều có row.
+  PRD §10 rows không test được ở đây: TLS/encryption-at-rest (thuộc
+  deployment) và CORS — đều filed thành issue follow-up (xem dưới).
+  `npm test` 302/302; lint 0 errors (2 warning `<img>` đã biết);
+  typecheck pass; `db:validate` valid. Live dev trên server thật +
+  Postgres 16 trống `pokerclub_dev_qa03` (script
+  `hidden_files/live-dev-qa03.sh` + `live-dev-qa03.mjs`, secret qua
+  env caller): 36/36 check pass (migrate deploy sạch 5 migration,
+  idempotent; audit rows `tournament.create`/`update`,
+  `user.disable`/`enable`, `chat.mute`/`unmute` có thật trong bảng
+  `AuditLog` với actor đúng; token của bob trước khi disable → 401
+  REST + WS `connect_error` trong lúc DISABLED, re-enable thì token
+  cũ dùng lại được; mute/unmute live qua WS). Bẫy: (1) VM đã reset
+  làm mất Postgres — cài lại `postgresql-16` qua apt rồi mới chạy
+  live. (2) Driver live lần đầu fail `MODULE_NOT_FOUND` vì
+  `createRequire` từ `hidden_files/` không thấy `socket.io-client`
+  — import ESM bằng đường dẫn tuyệt đối vào `work/node_modules`
+  như các driver trước. (3) Check WS token-disabled phải chạy TRONG
+  lúc tài khoản còn DISABLED — chạy sau khi re-enable thì token cũ
+  hợp lệ trở lại (đúng thiết kế) nên driver chia 2 mode
+  `disabled`/`live`. (4) Test `game:action` lần đầu assert broadcast
+  đồng bộ sau ack — race đã biết từ WS-02, chờ event thay vì assert
+  ngay. (5) `contributed` của hand player chỉ fold-in khi chuyển
+  street — giữa street phải assert qua betting round (`pot`/`bet`).
+  (6) `privateHandView` luôn có key `holeCards` (null với
+  non-player) nên assert `=== null`, không assert thiếu key.
+  (7) `[...cards].sort()` mặc định không sắp xếp object — so sánh
+  theo string key. Chưa kiểm bằng trình duyệt thật (không có
+  Chromium/Playwright trên VM) — QA kiểm render UI nếu cần.
+- Findings (2 lỗi thật đã sửa trong cùng lần chạy): (1) Token của
+  tài khoản bị disable vẫn dùng được tới hết hạn 24h trên mọi
+  endpoint REST và WS connect — `authenticate` chỉ kiểm JWT, gateway
+  middleware chỉ tin payload token (role cũng lấy từ token). Đã sửa:
+  cả hai đều tra user từ store, từ chối DISABLED, role WS lấy từ DB
+  (`server.ts` `authenticate`, `gateway.ts` middleware). (2) Thiếu
+  audit row cho 3 thay đổi game state của admin: tạo tournament,
+  sửa tournament, mute/unmute chat. Đã sửa: thêm
+  `tournament.create` / `tournament.update` / `chat.mute` /
+  `chat.unmute` (gateway best-effort như row completion). Test
+  `admin-01.test.ts` cập nhật expectation history audit (thêm
+  `tournament.create` — hành vi mới đúng).
+- Follow-up issues đã tạo: CORS `origin: true` (TBD) và production
+  hardening TLS/JWT_SECRET (TBD).

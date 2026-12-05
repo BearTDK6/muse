@@ -114,7 +114,11 @@ Non-admin → 403 `{ "error": "forbidden" }`; unknown id → 404; invalid
 `status` → 400 `{ "error": "validation_error" }`. Note: there is no
 bootstrap-admin endpoint yet — the first admin is created directly in
 the database (`UPDATE users SET role='ADMIN' ...`); ADMIN-01 may add a
-proper flow.
+proper flow. A disabled account's token stops working immediately on
+every endpoint and on WS connect (QA-03): the server resolves the user
+from the database on each request, so a token issued before the
+disable is rejected with 401/`unauthorized` until the account is
+re-enabled.
 
 ### 1.4 Tournaments — implemented (TRN-01)
 
@@ -139,6 +143,9 @@ Validation (400 `{ "error": "validation_error" }`): `name` non-empty,
 1–100000 with `bigBlind >= smallBlind`; `blindInterval` an integer
 1–120; `startsAt` a valid ISO-8601 date string or `null`.
 Missing/invalid token → 401; non-admin → 403 `{ "error": "forbidden" }`.
+Creating a tournament is written to `audit_logs` (`action`
+`tournament.create`, `entity` `Tournament`, `detail` `{ "name" }`,
+`actorId` the admin) — QA-03.
 
 **`GET /api/tournaments`** — header `Authorization: Bearer <token>`.
 Any authenticated user may list tournaments (players need it to browse
@@ -163,7 +170,9 @@ TRN-05 pause/cancel) and a `status` field in the body is ignored, as
 are `id`, `createdById` and `createdAt`. Validation runs on the merged
 values, so e.g. raising `smallBlind` above the current `bigBlind` is
 rejected. At least one updatable field must be present. Non-admin →
-403; unknown id → 404; invalid values → 400.
+403; unknown id → 404; invalid values → 400. Editing a tournament is
+written to `audit_logs` (`action` `tournament.update`, `entity`
+`Tournament`, `detail` `{ "patch" }`, `actorId` the admin) — QA-03.
 
 ### 1.5 Tournament registration — implemented (TRN-02)
 
@@ -703,6 +712,9 @@ Client → server:
   nothing is stored or broadcast. Non-admins get `forbidden`; unknown
   room → `table_not_found` / `tournament_not_found`; unknown user →
   `user_not_found`; bad `muted`/`durationMs` → `invalid_payload`.
+  Muting/unmuting is written to `audit_logs` (`action` `chat.mute` /
+  `chat.unmute`, `entity` `Chat`, `entityId` the room, `detail`
+  `{ "scope", "userId", "muted", "mutedUntil" }`) — QA-03.
 - Rate limit (PRD CHAT-08): 10 accepted messages per 10s sliding
   window per user, shared across both scopes. A burst past that is
   rejected with `rate_limited` (the ack carries `retryAfterMs`); a
