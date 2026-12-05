@@ -1351,8 +1351,8 @@ created after each dev task lands, per the repo workflow.
 - Follow-up issues đã tạo: CORS `origin: true` (#58) và production
   hardening TLS/JWT_SECRET (#59).
 - **#58 DEV-DONE (2026-12-06 00:17 +07):** dev commit `e1e381a` + docs
-  `b920b36` đã push lên `main` (xác nhận `git ls-remote`); issue dev
-  #58 đã comment + đóng; issue QA #<qa> đã tạo — đang chờ QA.
+  `199ff4c` đã push lên `main` (xác nhận `git ls-remote`); issue dev
+  #58 đã comment + đóng; issue QA #60 đã tạo — đang chờ QA.
   Branch `muse/cors-allowlist-58` (đã merge `--ff-only` vào `main`,
   đã xóa). Nội dung: `apps/server/src/cors.ts` mới (pure):
   `normalizeOrigin` (chỉ bare http(s) origin — lowercase scheme/host,
