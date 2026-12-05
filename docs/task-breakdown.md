@@ -1210,8 +1210,18 @@ created after each dev task lands, per the repo workflow.
 - Scope: scripted 20 concurrent connections, register + play across
   4 tables, chat, disconnect/reconnect, browser refresh mid-hand.
 - Acceptance: simulation completes without state corruption or lost chips.
-- Status: **dev-done** (dev commit `a477e70`, 2026-12-05) — Issue
-  GitHub #27 (dev, đã đóng sau khi comment + tạo issue QA).
+- Status: **qa-passed** (2026-12-05, QA issue #56 đã đóng; dev commit
+  `a477e70`) — Issue GitHub #27 (dev, đã đóng sau khi comment + tạo
+  issue QA); QA issue #56 (đã đóng).
+  QA độc lập (script `hidden_files/qa-qa02-verify.ts`, 216/216 check ×
+  3 lần, dữ liệu khác dev: 19 người thành 4 bàn 5/5/5/4, 300 chip,
+  blind 10/20, 3 hand/bàn; chat 3 tin table + 2 tin tournament mỗi
+  người, rate limit 10 tin/10s không chặn nhầm; refresh ở flop,
+  turn, river và người vừa all-in pre-flop — đều trả đúng hand/pot/
+  hole cards, grace ~60s, nhận lại chat history; bảo toàn chip tổng
+  5700, payout mỗi hand cộng đúng bằng pot; không lộ deck/hole cards
+  ngoài showdown reveal); `npm test` 291/291; CI run `47539861533`
+  trên `997de70` success, cả 2 job xanh. Không phát hiện lỗi.
   Test mới `apps/server/test/qa-02.test.ts` (1 test, 5/5 lần chạy):
   20 người đăng ký + seat thành 4 bàn × 5 (1000 chip, blind 25/50),
   21 socket cùng lúc (20 người chơi + admin xem cả 4 bàn); mỗi bàn
