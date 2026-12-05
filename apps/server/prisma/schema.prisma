@@ -126,6 +126,9 @@ model PokerTable {
   tableNumber   Int
   status        TableStatus @default(WAITING)
   currentHandId String?
+  // TRN-04: 1-based seat number holding this table's dealer button
+  // (one button per table, assigned at tournament start).
+  dealerSeatNumber Int?
   createdAt     DateTime    @default(now())
   tournament    Tournament  @relation(fields: [tournamentId], references: [id])
   seats         TableSeat[]

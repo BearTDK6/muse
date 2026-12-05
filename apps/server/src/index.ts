@@ -1,8 +1,15 @@
 import { parseAllowedEmails } from './auth.ts';
 import { InMemoryAuditLogStore } from './audit.ts';
-import { PrismaAuditLogStore, PrismaRegistrationStore, PrismaTournamentStore, PrismaUserStore } from './db.ts';
+import {
+  PrismaAuditLogStore,
+  PrismaRegistrationStore,
+  PrismaTableStore,
+  PrismaTournamentStore,
+  PrismaUserStore,
+} from './db.ts';
 import { createAppServer } from './server.ts';
 import { InMemoryRegistrationStore } from './registrations.ts';
+import { InMemoryTableStore } from './tables.ts';
 import { InMemoryTournamentStore } from './tournaments.ts';
 import { InMemoryUserStore } from './users.ts';
 
@@ -31,6 +38,7 @@ const tournaments = process.env.DATABASE_URL ? new PrismaTournamentStore() : new
 const registrations = process.env.DATABASE_URL
   ? new PrismaRegistrationStore()
   : new InMemoryRegistrationStore();
+const tables = process.env.DATABASE_URL ? new PrismaTableStore() : new InMemoryTableStore();
 if (!process.env.DATABASE_URL) {
   console.warn('[auth] DATABASE_URL is not set — using an in-memory user store (dev-only).');
 }
@@ -45,6 +53,7 @@ const server = createAppServer({
   audit,
   tournaments,
   registrations,
+  tables,
 });
 
 server.listen(PORT, () => {

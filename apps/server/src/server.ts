@@ -1,10 +1,15 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { balanceTables } from '@company-poker-club/poker-engine';
 import type { AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import {
   toPublicRegistration,
   type RegistrationStore,
 } from './registrations.ts';
+import {
+  toPublicTable,
+  type TableStore,
+} from './tables.ts';
 import {
   toPublicTournament,
   validateTournamentCreate,
@@ -38,6 +43,8 @@ export interface AppConfig {
   tournaments: TournamentStore;
   /** TRN-02 — tournament registration (once per user). */
   registrations: RegistrationStore;
+  /** TRN-04 — poker tables created at tournament start. */
+  tables: TableStore;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -176,7 +183,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function createAppServer(config: AppConfig): Server {
-  const { auth, users, audit, tournaments, registrations } = config;
+  const { auth, users, audit, tournaments, registrations, tables } = config;
 
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -774,6 +781,127 @@ export function createAppServer(config: AppConfig): Server {
           total: active.length,
           seatsLeft: Math.max(0, tournament.maxPlayers - active.length),
         });
+        return;
+      }
+
+      // POST /api/admin/tournaments/:id/start — TRN-04: an admin starts
+      // the tournament. The player list locks (registration and
+      // check-in already close once the status leaves DRAFT /
+      // REGISTRATION / CHECK_IN), active registrations are split into
+      // balanced tables with `balanceTables` (20 players → 4 tables of
+      // 5, max 6 per table), every seat is funded with the tournament's
+      // `startingChips`, each table gets one dealer button on a random
+      // seat, and the tournament moves to STARTING. Starting needs at
+      // least 2 registered players → 409 `not_enough_players`; starting
+      // from any other status (already STARTING or later) → 409
+      // `tournament_not_startable`. The start is written to `audit_logs`
+      // (action `tournament.start`, entity `Tournament`). 200 with the
+      // tournament + the created tables (seats carry each player's
+      // public profile and a `dealerButton` flag).
+      const tournamentStartMatch =
+        req.method === 'POST' ? /^\/api\/admin\/tournaments\/([^/]+)\/start$/.exec(url.pathname) : null;
+      if (tournamentStartMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentStartMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (
+          tournament.status !== 'DRAFT' &&
+          tournament.status !== 'REGISTRATION' &&
+          tournament.status !== 'CHECK_IN'
+        ) {
+          sendJson(res, 409, {
+            error: 'tournament_not_startable',
+            message: `A tournament in status ${tournament.status} cannot be started`,
+          });
+          return;
+        }
+        const active = await registrations.listActive(tournament.id);
+        if (active.length < 2) {
+          sendJson(res, 409, {
+            error: 'not_enough_players',
+            message: 'At least 2 registered players are required to start a tournament',
+          });
+          return;
+        }
+        const groups = balanceTables(active.map((r) => r.userId));
+        const createdTables = await tables.createTables(
+          tournament.id,
+          groups,
+          tournament.startingChips,
+        );
+        const previousStatus = tournament.status;
+        const started = await tournaments.updateStatus(tournament.id, 'STARTING');
+        if (!started) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'tournament.start',
+          entity: 'Tournament',
+          entityId: tournament.id,
+          detail: {
+            previousStatus,
+            newStatus: 'STARTING',
+            playerCount: active.length,
+            tableCount: createdTables.length,
+          },
+        });
+        const enrichedTables: Array<Record<string, unknown>> = [];
+        for (const table of createdTables) {
+          const publicTable = toPublicTable(table);
+          const seats: Array<Record<string, unknown>> = [];
+          for (const seat of publicTable.seats) {
+            const player = await users.findById(seat.userId);
+            seats.push({ ...seat, user: player ? toPublicProfile(player) : null });
+          }
+          enrichedTables.push({ ...publicTable, seats });
+        }
+        sendJson(res, 200, { tournament: toPublicTournament(started), tables: enrichedTables });
+        return;
+      }
+
+      // GET /api/tournaments/:id/tables — TRN-04: the tables created at
+      // start, by table number, with seats (each seat carries the
+      // player's public profile and a `dealerButton` flag). Any
+      // authenticated user; empty before the tournament starts; unknown
+      // id → 404.
+      const tournamentTablesMatch =
+        req.method === 'GET' ? /^\/api\/tournaments\/([^/]+)\/tables$/.exec(url.pathname) : null;
+      if (tournamentTablesMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentTablesMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        const stored = await tables.listByTournament(tournament.id);
+        const enriched: Array<Record<string, unknown>> = [];
+        for (const table of stored) {
+          const publicTable = toPublicTable(table);
+          const seats: Array<Record<string, unknown>> = [];
+          for (const seat of publicTable.seats) {
+            const player = await users.findById(seat.userId);
+            seats.push({ ...seat, user: player ? toPublicProfile(player) : null });
+          }
+          enriched.push({ ...publicTable, seats });
+        }
+        sendJson(res, 200, { tables: enriched, total: enriched.length });
         return;
       }
 

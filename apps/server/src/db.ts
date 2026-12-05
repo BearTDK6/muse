@@ -9,6 +9,13 @@ import type {
   RegistrationStore,
 } from './registrations.ts';
 import type {
+  TableRecord,
+  TableSeatRecord,
+  TableStatus,
+  TableStore,
+} from './tables.ts';
+import { pickDealerSeatNumber } from './tables.ts';
+import type {
   TournamentCreateInput,
   TournamentPatch,
   TournamentRecord,
@@ -310,6 +317,126 @@ export class PrismaRegistrationStore implements RegistrationStore {
       where: { tournamentId, status: { not: 'CANCELLED' } },
     });
   }
+}
+
+/**
+ * TRN-04 — Prisma-backed `TableStore` (production wiring).
+ * `createTables` runs inside one transaction: the existing-tables check
+ * and all table + seat inserts happen together, and the
+ * `@@unique([tournamentId, tableNumber])` constraint is the backstop —
+ * a P2002 (a concurrent start racing us) adopts the tables that now
+ * exist instead of surfacing as a 500.
+ * `chipBalance` is a BigInt column; it is converted to a plain number
+ * on read (starting chips are bounded to 1,000,000 by TRN-01).
+ */
+export class PrismaTableStore implements TableStore {
+  private db: PrismaClient;
+
+  constructor(db: PrismaClient = getPrismaClient()) {
+    this.db = db;
+  }
+
+  async createTables(
+    tournamentId: string,
+    groups: readonly (readonly string[])[],
+    startingChips: number,
+  ): Promise<TableRecord[]> {
+    try {
+      const created = await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+        const existing = await tx.pokerTable.findMany({
+          where: { tournamentId },
+          include: { seats: { orderBy: { seatNumber: 'asc' } } },
+          orderBy: { tableNumber: 'asc' },
+        });
+        if (existing.length > 0) return existing.map(toTableRecord);
+        const tables: TableRecord[] = [];
+        for (let index = 0; index < groups.length; index++) {
+          const group = groups[index]!;
+          const row = await tx.pokerTable.create({
+            data: {
+              tournamentId,
+              tableNumber: index + 1,
+              status: 'WAITING',
+              dealerSeatNumber: group.length > 0 ? pickDealerSeatNumber(group.length) : null,
+              seats: {
+                create: group.map((userId, seatIndex) => ({
+                  userId,
+                  seatNumber: seatIndex + 1,
+                  chipBalance: startingChips,
+                  isActive: true,
+                })),
+              },
+            },
+            include: { seats: { orderBy: { seatNumber: 'asc' } } },
+          });
+          tables.push(toTableRecord(row));
+        }
+        return tables;
+      });
+      return created;
+    } catch (err) {
+      // Unique-constraint race: another start created this tournament's
+      // tables between our check and our insert. Adopt the tables that
+      // now exist (same idempotent behaviour as the pre-check above)
+      // instead of surfacing a 500.
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code: unknown }).code === 'P2002'
+      ) {
+        return this.listByTournament(tournamentId);
+      }
+      throw err;
+    }
+  }
+
+  async listByTournament(tournamentId: string): Promise<TableRecord[]> {
+    const rows = await this.db.pokerTable.findMany({
+      where: { tournamentId },
+      include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      orderBy: { tableNumber: 'asc' },
+    });
+    return rows.map(toTableRecord);
+  }
+}
+
+type TableRow = {
+  id: string;
+  tournamentId: string;
+  tableNumber: number;
+  status: TableStatus;
+  dealerSeatNumber: number | null;
+  seats: Array<{
+    id: string;
+    tableId: string;
+    userId: string;
+    seatNumber: number;
+    chipBalance: bigint;
+    isActive: boolean;
+  }>;
+  createdAt: Date;
+};
+
+function toTableRecord(row: TableRow): TableRecord {
+  return {
+    id: row.id,
+    tournamentId: row.tournamentId,
+    tableNumber: row.tableNumber,
+    status: row.status,
+    dealerSeatNumber: row.dealerSeatNumber,
+    seats: row.seats.map((seat): TableSeatRecord => {
+      return {
+        id: seat.id,
+        tableId: seat.tableId,
+        userId: seat.userId,
+        seatNumber: seat.seatNumber,
+        chipBalance: Number(seat.chipBalance),
+        isActive: seat.isActive,
+      };
+    }),
+    createdAt: row.createdAt,
+  };
 }
 
 type RegistrationRow = {
