@@ -272,8 +272,22 @@ created after each dev task lands, per the repo workflow.
   `POST /api/tournaments/:id/checkin`.
 - Acceptance: only registered players can check in; countdown shows
   server time, not browser time.
-- Status: **dev-done** (2026-12-05 12:03 +07) — Issue GitHub #10 (dev,
-  đang mở, chờ QA). Dev commit `532f6ec`.
+- Status: **qa-passed** (2026-12-05 12:15 +07) — Issue GitHub #10 (dev,
+  đã đóng), QA issue #37 (đã đóng). Dev commit `532f6ec`. QA: `npm ci`
+  pass; lint exit 0, typecheck exit 0, `db:validate` valid; `npm test`
+  77/77; `prisma migrate deploy` sạch trên Postgres 16 trống
+  `pokerclub_qa_trn03` (DB-01+DB-02+DB-03), re-deploy idempotent; live
+  43/44 check pass (check-in 200 đúng row, lần 2 → 409
+  `already_checked_in`, chưa đăng ký/hủy → 409 `not_registered` không
+  tạo row, đăng ký lại đúng row, CHECK_IN → 200, sau STARTING → 409
+  `checkin_closed`, `serverTime` trong cửa sổ request, countdown
+  3599726ms ≈ 3600s, counts 2/1/1/18, anon 401, tournament lạ 404, DB
+  đúng 4 row không duplicate; 1 check "khớp startsAt" trong script QA
+  fail do so sánh chuỗi — server trả `...29.285Z` (ms, Postgres
+  timestamp(3)) thay vì `...29.285149Z` (µs) lúc gửi, cùng một thời
+  điểm, không phải lỗi sản phẩm); web `next build` pass, `next start`
+  trả `/tournaments/:id` 200 với shell; CI run `47481694915` trên
+  `acc04b5` completed/success, cả 2 job xanh.
 - Dev: `POST /api/tournaments/:id/checkin` (đăng ký active `REGISTERED`
   → `CHECKED_IN`, đúng row cũ; chưa đăng ký hoặc đã hủy → 409
   `not_registered`, không tạo row; check-in lần 2 → 409
