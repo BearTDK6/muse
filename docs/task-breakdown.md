@@ -181,8 +181,8 @@ created after each dev task lands, per the repo workflow.
   (name, max 20, starting chips 10,000, blinds, blind interval 10 min).
 - Acceptance: admin creates a tournament with defaults; validation
   rejects max players > 20 or starting chips ≤ 0.
-- Status: **dev-done** (commit `a5e06a9`, 2026-12-05 11:26 +07) — Issue
-  GitHub #8 (dev, đã đóng); QA issue #35 đang chờ QA.
+- Status: **qa-passed** (2026-12-05 11:33 +07) — Issue GitHub #8 (dev,
+  đã đóng); QA issue #35 đã comment kết quả + đóng.
 - Dev: `POST /api/tournaments` (admin-only, 201, PRD defaults
   20/10000/50/100/10, status DRAFT), `GET /api/tournaments` (paginated,
   oldest first, any authenticated user), `GET /api/tournaments/:id`,
@@ -194,13 +194,20 @@ created after each dev task lands, per the repo workflow.
   `updateStatus` dùng chung cho TRN-04/TRN-05; `docs/api-contract.md`
   §1.4. Test mới `apps/server/test/trn-01.test.ts` (5 test); root
   `npm test` 64/64; lint/typecheck pass.
-- QA: (chờ QA issue #35) live check dev trên Postgres 16 trống
-  `pokerclub_trn01`: `prisma migrate deploy` sạch, re-deploy idempotent;
-  create defaults → 201 đúng default, create full config → 201,
-  maxPlayers 21 / chips 0 / bigBlind < smallBlind → 400, player create
-  403, anon 401, list player → 2/total 2, get 200/404, PATCH 200 +
-  invalid 400 + player 403, PATCH sau khi status → REGISTRATION (đổi
-  trực tiếp trong DB) → 409; 2 row `Tournament` đúng trong DB.
+- QA: **ĐẠT** (2026-12-05 11:33 +07, issue #35, clone đã được phép
+  `/home/hatch/qa-db-02` ở `main` `3f07e6a`): `npm ci` pass (lần đầu lỗi
+  postinstall `@prisma/engines` thiếu `@prisma/get-platform` do
+  node_modules dở — xóa node_modules, `npm ci` lại thì pass); lint exit
+  0, typecheck exit 0, `db:validate` valid; `npm test` 64/64; `prisma
+  migrate deploy` sạch trên Postgres 16 trống `pokerclub_qa_trn01`
+  (DB-01+DB-02+DB-03), re-deploy idempotent; live 49/49 check pass
+  (create defaults/full → 201 đúng, 8 case validation → 400 và không ghi
+  row, player 403/anon 401/bad token 401, list 2/total 2 + phân trang,
+  get 200/404, PATCH 200/invalid 400/player 403/unknown 404, `status`
+  trong body bị bỏ qua, PATCH sau REGISTRATION → 409
+  `tournament_not_editable`; psql đúng 2 row); server smoke `/health`
+  200, route lạ 404; CI run `47478092911` trên `3f07e6a`
+  completed/success, cả 2 job xanh.
 
 ### TRN-02 — [Muse] Tournament registration (once per user)
 - Scope: `POST /api/tournaments/:id/register`, capacity check (20 max),
