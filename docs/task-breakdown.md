@@ -1210,6 +1210,34 @@ created after each dev task lands, per the repo workflow.
 - Scope: scripted 20 concurrent connections, register + play across
   4 tables, chat, disconnect/reconnect, browser refresh mid-hand.
 - Acceptance: simulation completes without state corruption or lost chips.
+- Status: **dev-done** (dev commit `a477e70`, 2026-12-05) — Issue
+  GitHub #27 (dev, đã đóng sau khi comment + tạo issue QA).
+  Test mới `apps/server/test/qa-02.test.ts` (1 test, 5/5 lần chạy):
+  20 người đăng ký + seat thành 4 bàn × 5 (1000 chip, blind 25/50),
+  21 socket cùng lúc (20 người chơi + admin xem cả 4 bàn); mỗi bàn
+  chơi 5 hand (check/call) với kiểm tra bảo toàn chip từ seats sau
+  mỗi hand — 20 ghế, mỗi người đúng 1 ghế, tổng luôn 20000 chip,
+  không số dư âm, payout mỗi hand cộng đúng bằng pot; chat: mỗi
+  người 1 tin table + 1 tin tournament — tin table chỉ tới đúng 5
+  người bàn đó + admin, tin tournament tới đủ 21 socket; refresh
+  giữa hand 2 lần (1 người rảnh ở bàn 2, 1 người tới lượt ở bàn 3):
+  socket cũ đóng → `game:player_disconnected` (grace ~60s) → socket
+  mới `game:reconnect` trả đúng hand/pot/hole cards cũ, chip không
+  đổi, `game:player_reconnected`, nhận lại chat history, người tới
+  lượt hành động được ngay; không view nào lộ deck, hole cards chỉ
+  xuất hiện trong public broadcast ở `showdown` reveal có chủ đích,
+  snapshot riêng tư chỉ có đúng 1 trường `holeCards` của chính người
+  xem. Không sửa code production, không migration. `npm test` 291/291;
+  lint 0 errors (2 warning `<img>` đã biết); typecheck pass;
+  `db:validate` valid. Bẫy: public view ở hand-completed có
+  `showdown.results[].holeCards` (reveal có chủ đích) nên check rò rỉ
+  phải loại trừ `showdown`; `GET /api/tournaments/:id` không trả
+  `registeredCount` — đếm qua `/registrations`; `game:hand_completed`
+  broadcast trước khi persist seats nên check bảo toàn phải retry
+  ngắn; check/call-only mỗi hand mất tối đa 50 chip nên 5 hand không
+  thể loại ai — không elimination/merge trong simulation, test assert
+  điều đó. Chưa kiểm bằng trình duyệt thật (không có Chromium/
+  Playwright trên VM) — QA kiểm render UI nếu cần.
 
 ### QA-03 — [Muse] Security review: auth, WS, anti-cheat checks
 - Scope: role guards on admin endpoints, WS room permission checks,
