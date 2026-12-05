@@ -214,8 +214,8 @@ created after each dev task lands, per the repo workflow.
   duplicate registration rejected, cancel before start.
 - Acceptance: second registration returns a conflict, no duplicate row;
   21st registration is rejected when full.
-- Status: **dev-done** (2026-12-05 11:35 +07) — Issue GitHub #9 (dev);
-  QA issue chưa tạo.
+- Status: **dev-done** (2026-12-05 11:35 +07) — Issue GitHub #9 (dev,
+  đã đóng); QA issue #36 đang chờ QA.
 - Dev: `POST /api/tournaments/:id/register` (201; đăng ký lần 2 → 409
   `already_registered`, đủ `maxPlayers` → 409 `tournament_full`, đăng ký
   khi đã CHECK_IN trở đi → 409 `registration_closed`), `DELETE
