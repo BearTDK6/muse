@@ -77,7 +77,9 @@ import { deriveFullName, type UserStore } from './users.ts';
  * (Socket.IO convention); an `Authorization: Bearer` header is also
  * accepted. A missing, malformed or expired token is rejected in the
  * connection middleware, so the client sees `connect_error` with
- * message `unauthorized` and never reaches a room.
+ * message `unauthorized` and never reaches a room. The middleware also
+ * resolves the user from the store (QA-03): a disabled account's token
+ * is rejected, and the role is read from the database, not the token.
  *
  * Rooms (PRD §10 "Validate session và room permissions"):
  * - `tournament:<id>` — a registered player of that tournament, or an
@@ -996,23 +998,37 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     if (mergeTournamentId) await tryMergeTables(mergeTournamentId);
   }
 
+  // QA-03 — the middleware resolves the user from the store, so a
+  // disabled account is rejected here too and the role comes from the
+  // database, not from the token payload: a token issued before a
+  // disable (or a role change) must not keep working for its full
+  // lifetime. A missing user (deleted account) is rejected as well.
   io.use((socket, next) => {
-    const raw =
-      (isRecord(socket.handshake.auth) && typeof socket.handshake.auth['token'] === 'string'
-        ? (socket.handshake.auth['token'] as string)
-        : null) ?? bearerToken(socket.handshake.headers.authorization);
-    if (!raw) return next(new Error('unauthorized'));
-    let payload: JwtPayload | null;
-    try {
-      payload = verifyJwt(raw, auth.jwtSecret);
-    } catch {
-      return next(new Error('unauthorized'));
-    }
-    if (!payload) return next(new Error('unauthorized'));
-    socket.data.userId = payload.sub;
-    socket.data.email = payload.email;
-    socket.data.role = payload.role;
-    return next();
+    void (async () => {
+      const raw =
+        (isRecord(socket.handshake.auth) && typeof socket.handshake.auth['token'] === 'string'
+          ? (socket.handshake.auth['token'] as string)
+          : null) ?? bearerToken(socket.handshake.headers.authorization);
+      if (!raw) return next(new Error('unauthorized'));
+      let payload: JwtPayload | null;
+      try {
+        payload = verifyJwt(raw, auth.jwtSecret);
+      } catch {
+        return next(new Error('unauthorized'));
+      }
+      if (!payload) return next(new Error('unauthorized'));
+      let user: Awaited<ReturnType<typeof users.findById>>;
+      try {
+        user = await users.findById(payload.sub);
+      } catch {
+        return next(new Error('unauthorized'));
+      }
+      if (!user || user.status === 'DISABLED') return next(new Error('unauthorized'));
+      socket.data.userId = user.id;
+      socket.data.email = user.email;
+      socket.data.role = user.role;
+      return next();
+    })().catch(() => next(new Error('unauthorized')));
   });
 
   io.on('connection', (socket: GatewaySocket) => {
@@ -1274,6 +1290,21 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         } else {
           chatMutes.unmute(scope, scopeId, targetUserId);
           mutedUntil = null;
+        }
+        // QA-03 — muting is an admin moderation action: it gets an
+        // audit row (best-effort, like the completion audit below).
+        if (audit) {
+          try {
+            await audit.write({
+              actorId: userId,
+              action: muted ? 'chat.mute' : 'chat.unmute',
+              entity: 'Chat',
+              entityId: scopeId,
+              detail: { scope, userId: targetUserId, muted, mutedUntil },
+            });
+          } catch {
+            // Audit is best-effort: the mute itself already applied.
+          }
         }
         const serverTime = new Date().toISOString();
         const roomId = scope === 'table' ? tableRoomId(scopeId) : tournamentRoomId(scopeId);

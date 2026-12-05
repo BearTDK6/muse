@@ -201,7 +201,14 @@ async function authenticate(
   const token = bearerToken(req.headers.authorization);
   const payload = token ? verifyJwt(token, jwtSecret) : null;
   if (!payload) return null;
-  return users.findById(payload.sub);
+  const user = await users.findById(payload.sub);
+  // QA-03 — a disabled account's token stops working immediately: the
+  // JWT alone is not enough, the account must still be ACTIVE. Without
+  // this check a token issued before the disable stayed valid for its
+  // full 24h lifetime (login already refused, but every other endpoint
+  // and the WS gateway kept accepting it).
+  if (!user || user.status === 'DISABLED') return null;
+  return user;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -603,6 +610,15 @@ export function createAppServer(config: AppConfig): Server {
           return;
         }
         const created = await tournaments.create({ ...validated.input, createdById: caller.id });
+        // QA-03 — creating a tournament is an admin game-state change:
+        // it gets an audit row like start/pause/cancel do.
+        await audit.write({
+          actorId: caller.id,
+          action: 'tournament.create',
+          entity: 'Tournament',
+          entityId: created.id,
+          detail: { name: created.name },
+        });
         sendJson(res, 201, toPublicTournament(created));
         return;
       }
@@ -951,6 +967,15 @@ export function createAppServer(config: AppConfig): Server {
           sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
           return;
         }
+        // QA-03 — editing a tournament is an admin game-state change:
+        // it gets an audit row like start/pause/cancel do.
+        await audit.write({
+          actorId: caller.id,
+          action: 'tournament.update',
+          entity: 'Tournament',
+          entityId: tournament.id,
+          detail: { patch: validated.patch as unknown as Record<string, unknown> },
+        });
         sendJson(res, 200, toPublicTournament(updated));
         return;
       }

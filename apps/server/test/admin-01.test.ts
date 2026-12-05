@@ -443,7 +443,9 @@ test('ADMIN-01: history opens a finished tournament, empty while it runs', async
   );
   assert.deepEqual(
     (done.audit as { action: string }[]).map((e) => e.action),
-    ['tournament.complete', 'tournament.begin', 'tournament.start'],
+    // QA-03 — creating the tournament now writes its own audit row, so
+    // the history holds it (oldest) alongside start/begin/complete.
+    ['tournament.complete', 'tournament.begin', 'tournament.start', 'tournament.create'],
   );
   assert.equal(
     (done.audit as { entityId: string }[]).every((e) => e.entityId === tournamentId),
