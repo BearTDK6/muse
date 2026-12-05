@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { pointsForRank } from '@company-poker-club/poker-engine';
+import { chatDisplayName } from './chat.ts';
 
 /**
  * LB-01 — tournament completion: champion + fixed points (PRD §Module 05,
@@ -201,6 +202,12 @@ export interface TournamentResultStore {
   /** Results of a tournament, best rank first. Empty when not completed. */
   listByTournament(tournamentId: string): Promise<TournamentResultRecord[]>;
   /**
+   * LB-02 — every result row, oldest completion first. The global /
+   * monthly boards aggregate from these rows (the `UserPoints`
+   * aggregates cannot answer a monthly board — they carry no dates).
+   */
+  listAllResults(): Promise<TournamentResultRecord[]>;
+  /**
    * Record a tournament's results exactly once, and move the matching
    * `UserPoints` aggregates in the same atomic step (one Prisma
    * transaction, or one synchronous block in memory). When results
@@ -235,6 +242,17 @@ export class InMemoryTournamentResultStore implements TournamentResultStore {
 
   async listByTournament(tournamentId: string): Promise<TournamentResultRecord[]> {
     return [...(this.results.get(tournamentId) ?? [])];
+  }
+
+  async listAllResults(): Promise<TournamentResultRecord[]> {
+    const all = [...this.results.values()].flat();
+    all.sort(
+      (a, b) =>
+        a.createdAt.getTime() - b.createdAt.getTime() ||
+        a.tournamentId.localeCompare(b.tournamentId) ||
+        a.finalRank - b.finalRank,
+    );
+    return all;
   }
 
   async recordResults(
@@ -279,4 +297,143 @@ export class InMemoryTournamentResultStore implements TournamentResultStore {
   async getUserPoints(userId: string): Promise<UserPointsRecord | null> {
     return this.points.get(userId) ?? null;
   }
+}
+
+/**
+ * LB-02 — leaderboard aggregation (PRD §5.3 Screen 5, docs/api-contract.md
+ * §1: `GET /api/tournaments/:id/leaderboard` + `GET /api/leaderboard/global`).
+ *
+ * One row per player. The global board aggregates `pointsEarned` across
+ * every completed tournament (LB-01 records exactly one result row per
+ * player per tournament, so summing the rows is the same as summing the
+ * `UserPoints` aggregates — but the rows also carry `finalRank` and
+ * `createdAt`, which the aggregates do not, so the monthly filter and
+ * the best-rank column can only be computed from the rows).
+ *
+ * Ordering is deterministic: total points desc, then wins desc, then
+ * top-3 finishes desc, then user id asc. Rank is the position in that
+ * order (1, 2, 3, … — no shared ranks, so the rank a player sees is
+ * always the row they are on).
+ *
+ * Monthly scope: a result counts for the month its tournament completed,
+ * i.e. the month of the result row's `createdAt` (results are recorded
+ * at completion time, LB-01). Month keys are `YYYY-MM`.
+ */
+
+export interface LeaderboardProfile {
+  userId: string;
+  fullName: string;
+  nickname: string | null;
+  avatarUrl: string | null;
+  department: string | null;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  /** Same display rule as chat (`chatDisplayName`): "Alice (ali)". */
+  displayName: string;
+  avatarUrl: string | null;
+  department: string | null;
+  totalPoints: number;
+  /** Tournaments counted in this board (1 for a single-tournament board). */
+  tournaments: number;
+  wins: number;
+  top3Finishes: number;
+  /** Best final rank across the counted tournaments, null when none. */
+  bestRank: number | null;
+}
+
+/** `YYYY-MM` with a real month (01–12), nothing else. */
+export function isMonthKey(value: string): boolean {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
+/** Month key of a completion timestamp, in UTC (results store UTC dates). */
+export function monthKeyOf(date: Date): string {
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function compareEntries(a: LeaderboardEntry, b: LeaderboardEntry): number {
+  if (a.totalPoints !== b.totalPoints) return b.totalPoints - a.totalPoints;
+  if (a.wins !== b.wins) return b.wins - a.wins;
+  if (a.top3Finishes !== b.top3Finishes) return b.top3Finishes - a.top3Finishes;
+  return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
+}
+
+function toEntry(
+  userId: string,
+  profile: LeaderboardProfile,
+  rows: readonly TournamentResultRecord[],
+): LeaderboardEntry {
+  let totalPoints = 0;
+  let wins = 0;
+  let top3Finishes = 0;
+  let bestRank: number | null = null;
+  for (const row of rows) {
+    totalPoints += row.pointsEarned;
+    if (row.finalRank === 1) wins += 1;
+    if (row.finalRank <= 3) top3Finishes += 1;
+    if (bestRank === null || row.finalRank < bestRank) bestRank = row.finalRank;
+  }
+  return {
+    rank: 0, // assigned by the caller after sorting
+    userId,
+    displayName: chatDisplayName(profile),
+    avatarUrl: profile.avatarUrl,
+    department: profile.department,
+    totalPoints,
+    tournaments: rows.length,
+    wins,
+    top3Finishes,
+    bestRank,
+  };
+}
+
+/**
+ * Global board: aggregate `results` (already filtered by month when the
+ * caller wants the monthly scope) across tournaments. Results whose
+ * user has no profile in `profiles` are skipped — they cannot be shown
+ * without a name, and a missing profile means the user row is gone,
+ * which the FK on `TournamentResult.userId` already prevents.
+ */
+export function aggregateLeaderboard(
+  results: readonly TournamentResultRecord[],
+  profiles: ReadonlyMap<string, LeaderboardProfile>,
+): LeaderboardEntry[] {
+  const byUser = new Map<string, TournamentResultRecord[]>();
+  for (const row of results) {
+    if (!profiles.has(row.userId)) continue;
+    const list = byUser.get(row.userId) ?? [];
+    list.push(row);
+    byUser.set(row.userId, list);
+  }
+  const entries = [...byUser.entries()].map(([userId, rows]) =>
+    toEntry(userId, profiles.get(userId)!, rows),
+  );
+  entries.sort(compareEntries);
+  entries.forEach((entry, index) => {
+    entry.rank = index + 1;
+  });
+  return entries;
+}
+
+/**
+ * Single-tournament board: one entry per result row, ranked by the
+ * recorded `finalRank` (LB-01 standings), so the rank here always
+ * matches the rank the player was given at completion time.
+ */
+export function tournamentLeaderboard(
+  results: readonly TournamentResultRecord[],
+  profiles: ReadonlyMap<string, LeaderboardProfile>,
+): LeaderboardEntry[] {
+  const entries = results
+    .filter((row) => profiles.has(row.userId))
+    .map((row) => {
+      const entry = toEntry(row.userId, profiles.get(row.userId)!, [row]);
+      entry.rank = row.finalRank;
+      return entry;
+    });
+  entries.sort((a, b) => a.rank - b.rank);
+  return entries;
 }

@@ -11,6 +11,12 @@ import {
   type RegistrationStore,
 } from './registrations.ts';
 import {
+  aggregateLeaderboard,
+  InMemoryTournamentResultStore,
+  isMonthKey,
+  monthKeyOf,
+  tournamentLeaderboard,
+  type LeaderboardProfile,
   type TournamentEliminationStore,
   type TournamentResultStore,
 } from './results.ts';
@@ -200,6 +206,33 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+/**
+ * LB-02 — resolve the public profile (name, avatar, department) of every
+ * user behind a set of result rows. Users with no row anymore (deleted
+ * after their results were recorded — the FK prevents this in Prisma,
+ * but the in-memory store has no FK) are left out; the aggregation
+ * functions skip results without a profile.
+ */
+async function leaderboardProfiles(
+  users: UserStore,
+  userIds: readonly string[],
+): Promise<Map<string, LeaderboardProfile>> {
+  const profiles = new Map<string, LeaderboardProfile>();
+  for (const userId of new Set(userIds)) {
+    const user = await users.findById(userId);
+    if (user) {
+      profiles.set(userId, {
+        userId,
+        fullName: user.fullName,
+        nickname: user.nickname,
+        avatarUrl: user.avatarUrl,
+        department: user.department,
+      });
+    }
+  }
+  return profiles;
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -223,6 +256,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createAppServer(config: AppConfig): Server {
   const { auth, users, audit, tournaments, registrations, tables } = config;
   const gameStates = config.gameStates ?? new InMemoryGameStateStore();
+  /**
+   * LB-02 — one shared result store for the gateway (LB-01 records
+   * results here) and the leaderboard routes below. Creating it here —
+   * like `gameStates` — instead of once per request is what makes the
+   * HTTP board see the results the gateway just recorded when the
+   * caller did not inject a store.
+   */
+  const results = config.results ?? new InMemoryTournamentResultStore();
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -534,6 +575,93 @@ export function createAppServer(config: AppConfig): Server {
           return;
         }
         sendJson(res, 200, toPublicTournament(tournament));
+        return;
+      }
+
+      // GET /api/tournaments/:id/leaderboard — LB-02: this tournament's
+      // final standings (LB-01 result rows, best rank first), each entry
+      // enriched with the player's display name, avatar and department.
+      // Any authenticated user; unknown id → 404. A tournament that has
+      // not completed yet has no results: `completed: false` and an empty
+      // `entries` list (live chip standings are not a leaderboard — the
+      // board only ever shows recorded, final results).
+      const tournamentLeaderboardMatch =
+        req.method === 'GET' ? /^\/api\/tournaments\/([^/]+)\/leaderboard$/.exec(url.pathname) : null;
+      if (tournamentLeaderboardMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer <redacted> is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentLeaderboardMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        const rows = await results.listByTournament(tournament.id);
+        const profiles = await leaderboardProfiles(
+          users,
+          rows.map((row) => row.userId),
+        );
+        sendJson(res, 200, {
+          tournament: toPublicTournament(tournament),
+          completed: tournament.status === 'COMPLETED' && rows.length > 0,
+          entries: tournamentLeaderboard(rows, profiles),
+        });
+        return;
+      }
+
+      // GET /api/leaderboard/global — LB-02: the global board, aggregated
+      // across every completed tournament (PRD §5.3 Screen 5, "All Time
+      // Ranking" tab). `?month=YYYY-MM` narrows to the tournaments that
+      // completed in that month ("Monthly Ranking" tab); an invalid month
+      // → 400 `validation_error`. `?department=X` keeps only players of
+      // that department (case-insensitive exact match); `departments`
+      // lists every department present on the unfiltered board so the
+      // client can offer it as a filter without a second call. Any
+      // authenticated user.
+      if (req.method === 'GET' && url.pathname === '/api/leaderboard/global') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer <redacted> is required' });
+          return;
+        }
+        const monthRaw = url.searchParams.get('month');
+        const month = monthRaw === null || monthRaw === '' ? null : monthRaw;
+        if (month !== null && !isMonthKey(month)) {
+          sendJson(res, 400, {
+            error: 'validation_error',
+            message: 'month must be YYYY-MM with a month from 01 to 12',
+          });
+          return;
+        }
+        const departmentRaw = url.searchParams.get('department');
+        const department =
+          departmentRaw === null || departmentRaw.trim() === '' ? null : departmentRaw.trim();
+        const allRows = await results.listAllResults();
+        const rows =
+          month === null ? allRows : allRows.filter((row) => monthKeyOf(row.createdAt) === month);
+        const profiles = await leaderboardProfiles(
+          users,
+          rows.map((row) => row.userId),
+        );
+        const entries = aggregateLeaderboard(rows, profiles);
+        const departments = [...new Set(entries.map((entry) => entry.department).filter((d) => d !== null))].sort(
+          (a, b) => a!.localeCompare(b!),
+        );
+        const filtered =
+          department === null
+            ? entries
+            : entries.filter(
+                (entry) => entry.department !== null && entry.department.toLowerCase() === department.toLowerCase(),
+              );
+        sendJson(res, 200, {
+          scope: month === null ? 'all-time' : 'monthly',
+          month,
+          department,
+          departments,
+          entries: filtered,
+        });
         return;
       }
 
@@ -1223,7 +1351,7 @@ export function createAppServer(config: AppConfig): Server {
     chat: config.chat,
     chatMutes: config.chatMutes,
     chatRateLimiter: config.chatRateLimiter,
-    results: config.results,
+    results,
     eliminations: config.eliminations,
     audit,
     reconnectGraceMs: config.reconnectGraceMs,

@@ -564,6 +564,13 @@ export class PrismaTournamentResultStore implements TournamentResultStore {
     return rows.map(toResultRecord);
   }
 
+  async listAllResults(): Promise<TournamentResultRecord[]> {
+    const rows = await this.db.tournamentResult.findMany({
+      orderBy: [{ createdAt: 'asc' }, { tournamentId: 'asc' }, { finalRank: 'asc' }],
+    });
+    return rows.map(toResultRecord);
+  }
+
   async recordResults(
     tournamentId: string,
     standings: readonly TournamentStanding[],
