@@ -597,6 +597,19 @@ test('next hand: button advances, eliminated player leaves, hand numbers increme
 });
 
 test('startNextHand with fewer than 2 survivors throws', () => {
+  // Seeded deck: a gets AA, b gets KK, neutral board — a wins outright.
+  // (With a random deck the showdown can tie and split the pot 100/100,
+  // leaving nobody eliminated; that made this test flaky.)
+  const deck = rigDeck([
+    C(13, 'spades'), C(14, 'spades'), // round 1: b=K, a=A
+    C(13, 'hearts'), C(14, 'hearts'), // round 2: b=K, a=A
+    C(3, 'clubs'), // burn
+    C(2, 'spades'), C(7, 'hearts'), C(9, 'diamonds'), // flop
+    C(5, 'diamonds'), // burn
+    C(11, 'clubs'), // turn
+    C(6, 'hearts'), // burn
+    C(4, 'spades'), // river
+  ]);
   let state = createHand({
     players: [
       { id: 'a', chips: 100 },
@@ -605,12 +618,14 @@ test('startNextHand with fewer than 2 survivors throws', () => {
     dealerIndex: 0,
     smallBlind: SB,
     bigBlind: BB,
+    deck,
   });
   state = applyHandAction(state, 'b', { type: 'call' }); // both all-in -> showdown
   assert.equal(state.phase, 'showdown');
   state = completeHand(state);
   // One player now holds all 200 chips, the other 0: tournament over.
-  assert.equal(state.eliminatedPlayerIds.length, 1);
+  assert.deepEqual(state.eliminatedPlayerIds, ['b']);
+  assert.equal(state.players.find((p) => p.id === 'a')?.chips, 200);
   assert.throws(
     () => startNextHand(state),
     (e: unknown) => e instanceof HandError && e.code === 'not_enough_players',
