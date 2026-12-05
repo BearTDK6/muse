@@ -1438,7 +1438,8 @@ created after each dev task lands, per the repo workflow.
   Chromium/Playwright trên VM) — test pack chỉ, không có UI mới.
 - **#59 DEV-DONE (2026-12-06 00:47 +07):** dev commit `9a3c429` đã push
   lên `main` (xác nhận `git ls-remote`, `main` ở `9a3c429`); issue dev
-  #59 đã comment + đóng; issue QA #61 đã tạo — đang chờ QA. Không tạo
+  #59 đã comment + đóng; issue QA #61 đã tạo — **QA ĐẠT 2026-12-06
+  00:54 +07** (xem dưới; breakdown qa-passed commit này). Không tạo
   branch task (dev thẳng trên `main` sau khi rebase lên `fcec874` —
   commit qa-passed của #58 từ lần chạy QA song song). Nội dung:
   `apps/server/src/config.ts` mới (pure): `resolveJwtSecret` —
@@ -1475,3 +1476,57 @@ created after each dev task lands, per the repo workflow.
   — rebase dev commit lên `origin/main` rồi push lại, không push
   --force. Chưa kiểm bằng trình duyệt thật (không có
   Chromium/Playwright trên VM) — test pack chỉ, không có UI mới.
+  **QA #61 ĐẠT (2026-12-06 00:54 +07):** issue QA #61 đã comment kết
+  quả + đóng. QA chạy trong clone đã được phép `/home/hatch/qa-db-02`
+  (pull `main` lên `b229b08`), KHÔNG tạo clone mới. Kết quả QA:
+  `npm ci` pass; lint exit 0 (2 warning `@next/next/no-img-element`
+  đã biết); typecheck exit 0; `db:validate` valid; `npm test`
+  318/318; script QA độc lập `hidden_files/qa-qa61-verify.ts` 19/19
+  check pass × 3 lần (dữ liệu khác dev test: secret random mới mỗi
+  lần chạy, email `qa61.verifier@company.example` — unit
+  `resolveJwtSecret`: dev fallback, `NODE_ENV='Production'` /
+  `'production '` không tính là production, dev default bọc whitespace
+  ở production vẫn bị từ chối, secret chỉ whitespace/tab bị từ chối;
+  spawn entrypoint thật: prod thiếu secret / whitespace-only / dev
+  default bọc whitespace đều exit 1 + stderr `[auth] Refusing to
+  start`; prod + secret random mới start, log `[auth]
+  NODE_ENV=production — JWT_SECRET is set.`, `/health` 200, login
+  whitelist → token, `/users/me` 200, token giả ký bằng dev default →
+  401, token giả ký bằng secret random khác → 401, login ngoài
+  whitelist → 403 `not_whitelisted`, token verify được dưới secret
+  production và KHÔNG verify được dưới dev default; dev (không
+  `NODE_ENV`) + không secret start kèm warning dev default,
+  `/health` 200; `NODE_ENV='Production'` + không secret start);
+  live QA trên server thật + Postgres 16 trống `pokerclub_qa_qa61`
+  (script `hidden_files/live-qa-qa61.sh`): 17/17 check pass
+  (`prisma generate`, `migrate deploy` sạch + idempotent, đủ 5 bảng;
+  fail-fast vẫn nổ exit 1 khi đã có `DATABASE_URL` thật, chưa tạo
+  user row nào; prod + Postgres + secret random: `/health` 200,
+  login → token, `/users/me` 200, user row persist trong Postgres,
+  token giả dev default → 401, ngoài whitelist → 403; restart server
+  cùng DB + cùng secret: token cũ vẫn dùng được, re-login 200, vẫn
+  đúng 1 user row). Docs: `docs/deployment.md` đúng kiến trúc + checklist
+  pre-public đầy đủ; README link tới docs; `docs/api-contract.md`
+  §1.1 ghi chú fail-fast. Docker/CI: `docker-compose.yml` YAML hợp lệ,
+  placeholder `dev-only-compose-secret-change-me` ghi rõ local-dev-only;
+  CI run `47549046303` trên `b229b08` completed/success, cả 2 job xanh
+  (`lint + typecheck + test` và `docker build + compose smoke test` —
+  smoke test chạy `docker compose up -d --wait`). Run trên `9a3c429` bị
+  cancelled do push `b229b08` supersede, không phải lỗi — pattern đã
+  biết. **Ghi chú:** chỉ exact-match dev default bị từ chối ở
+  production (secret nhìn giống nhưng khác ký tự được coi là secret
+  riêng — đúng rule đã ghi); `docker-compose.yml` ship placeholder
+  secret công khai để local chạy được — docs đã cảnh báo rõ không phải
+  production secret, production phải override từ secret manager.
+  **Bẫy:** (1) script QA gõ `/users/me` thiếu tiền tố `/api` ở 3 chỗ
+  nên nhận 404 giả — đã sửa thành `/api/users/me`. (2) Live QA lần
+  đầu fail vì `prisma generate` chưa chạy trong clone QA và DB mới
+  tạo chưa `OWNER poker` nên migrate bị `permission denied for schema
+  public` — đã sửa script theo pattern các lần live trước. (3) Check
+  token-giả live lần đầu pass giả vì one-liner `node -e` parse id sai
+  (JSON.parse trên UUID trần) khiến token rỗng → 401 vì thiếu token —
+  đã sửa dùng `process.argv[1]` trực tiếp, chạy lại 17/17 sạch. Chưa
+  kiểm bằng trình duyệt thật (không có Chromium/Playwright trên VM) —
+  test pack chỉ, không có UI mới. **Toàn bộ task trong breakdown + cả
+  2 follow-up QA-03 (#58, #59) đã qa-passed — game Company Poker Club
+  hoàn thành theo danh sách task đã duyệt.**
