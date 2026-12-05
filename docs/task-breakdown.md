@@ -121,7 +121,7 @@ created after each dev task lands, per the repo workflow.
 ### AUTH-02 — [Muse] User profile + nickname/avatar
 - Scope: profile read/update, nickname + avatar URL, department field.
 - Acceptance: a player can update nickname/avatar; email is immutable.
-- Status: dev-done — dev commit `8d2438e`; `PATCH /api/users/me`
+- Status: qa-passed — dev commit `8d2438e`; `PATCH /api/users/me`
   (fullName/nickname/avatarUrl/department, `null` clears, email ignored
   as immutable) + `GET /api/users/:id` (public profile, no email/status);
   validation 400, auth 401, unknown user 404; 6 test AUTH-02 mới,
@@ -130,7 +130,16 @@ created after each dev task lands, per the repo workflow.
   không đổi dù gửi kèm trong body, `GET /me` + `GET /users/:id` đúng,
   nickname `null` xóa được và đã persist trong DB, nickname 31 ký tự →
   400, không token → 401, user lạ → 404; `docs/api-contract.md` §1.2.
-  Issue GitHub #6 (dev, đã đóng), QA issue #33 đang chờ QA.
+  Issue GitHub #6 (dev, đã đóng), QA issue #33 ĐẠT 2026-12-05 11:03 +07
+  (clone QA `/home/hatch/qa-db-02`, `main` `2d9ab6e`): `npm ci` pass,
+  lint exit 0, typecheck exit 0, `db:validate` valid, `npm test` 56/56,
+  migrate deploy sạch (DB-01+DB-02+DB-03) trên Postgres trống
+  `pokerclub_qa_auth02`, re-deploy idempotent; live 26 check pass
+  (PATCH/fullName/nickname/avatar/department, email/role/status
+  immutable, `null` xóa field, 8 case validation → 400, 401/404,
+  public profile không email/status, persist đúng trong DB);
+  CI run `47476256818` trên `2d9ab6e` completed/success, cả 2 job xanh
+  (run trên `9d2ba44` bị cancelled do push `2d9ab6e` supersede).
 
 ### AUTH-03 — [Muse] Admin user management (disable/enable)
 - Scope: admin-only list users, disable/enable account; disabled users
