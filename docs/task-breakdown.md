@@ -214,6 +214,32 @@ created after each dev task lands, per the repo workflow.
   duplicate registration rejected, cancel before start.
 - Acceptance: second registration returns a conflict, no duplicate row;
   21st registration is rejected when full.
+- Status: **dev-done** (2026-12-05 11:35 +07) — Issue GitHub #9 (dev);
+  QA issue chưa tạo.
+- Dev: `POST /api/tournaments/:id/register` (201; đăng ký lần 2 → 409
+  `already_registered`, đủ `maxPlayers` → 409 `tournament_full`, đăng ký
+  khi đã CHECK_IN trở đi → 409 `registration_closed`), `DELETE
+  /api/tournaments/:id/register` (hủy trước khi bắt đầu → 200, row giữ
+  lại với status `CANCELLED`, ghế được giải phóng, đăng ký lại kích hoạt
+  đúng row cũ; không có đăng ký active → 404 `registration_not_found`;
+  hủy sau STARTING → 409 `registration_closed`), `GET
+  /api/tournaments/:id/registrations` (active only, cũ nhất trước, kèm
+  public profile từng player). Đăng ký mở khi DRAFT hoặc REGISTRATION
+  (chưa có endpoint mở đăng ký riêng nên DRAFT đã nhận đăng ký); hủy
+  được phép tới hết CHECK_IN. Không cần migration mới (bảng
+  `TournamentRegistration` + unique `(tournamentId, userId)` đã có từ
+  DB-01). `RegistrationStore` mới (in-memory + Prisma; `register` chạy
+  trong transaction, unique constraint là backstop chống duplicate).
+  `docs/api-contract.md` §1.5. Test mới `apps/server/test/trn-02.test.ts`
+  (7 test, gồm đăng ký đủ 20 người rồi người thứ 21 bị 409); root
+  `npm test` 71/71; lint/typecheck/`db:validate` pass. Live trên
+  Postgres 16 trống `pokerclub_trn02`: migrate deploy sạch; 25/26 check
+  pass (1 check đếm row toàn DB bị sai do chạy script 2 lần — mỗi
+  tournament đúng 3 row, không duplicate); create maxPlayers=2,
+  register 201, lần 2 → 409 `already_registered`, người thứ 3 → 409
+  `tournament_full`, cancel → 200 rồi đăng ký lại 201 đúng row cũ,
+  CHECK_IN → 409 `registration_closed`, cancel trong CHECK_IN 200,
+  STARTING → cancel 409, anon 401/unknown 404.
 
 ### TRN-03 — [Muse] Waiting room + check-in + countdown
 - Scope: waiting-room screen (participants, ready state, countdown),
