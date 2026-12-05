@@ -1193,6 +1193,7 @@ export function createAppServer(config: AppConfig): Server {
   // connect, tournament/table rooms, `game:state` snapshot.
   createGateway(server, {
     auth,
+    users,
     tournaments,
     registrations,
     tables,

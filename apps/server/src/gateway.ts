@@ -18,6 +18,14 @@ import {
 import { Server as SocketServer, type Socket } from 'socket.io';
 import { bearerToken, verifyJwt, type AuthConfig, type JwtPayload } from './auth.ts';
 import {
+  chatDisplayName,
+  cleanChatText,
+  InMemoryChatStore,
+  isChatScope,
+  type ChatScope,
+  type ChatStore,
+} from './chat.ts';
+import {
   buildGameStateSnapshot,
   InMemoryGameStateStore,
   type GameStateStore,
@@ -36,6 +44,7 @@ import {
 import type { RegistrationStore } from './registrations.ts';
 import type { TableStore } from './tables.ts';
 import type { TournamentStore } from './tournaments.ts';
+import { deriveFullName, type UserStore } from './users.ts';
 
 /**
  * WS-01 — Socket.IO gateway: auth + rooms + game state snapshot
@@ -132,10 +141,28 @@ import type { TournamentStore } from './tournaments.ts';
  *   *after* grace. A player who reconnects after their turn deadline
  *   slipped by gets a fresh full turn instead of being auto-played
  *   the instant they return.
+ *
+ * CHAT-01 — table chat + tournament chat (see `chat.ts`):
+ * - `chat:send` (`{ scope, scopeId, text }`) posts one message. Scope
+ *   `table` is only for the seated players of that table (admins may
+ *   spectate + speak); scope `tournament` is only for the registered
+ *   players of that tournament (or admins). The message carries the
+ *   sender's display name + avatar (snapshotted from the user record)
+ *   and a server timestamp, and is broadcast as `chat:new_message`
+ *   to the scope's room — so table chat never leaves its table, and
+ *   tournament chat reaches every registered player at any table.
+ * - History: joining a room also sends `chat:history` (recent
+ *   messages, oldest first) to the joining socket only, so a player
+ *   who joins late still sees what was said.
+ * - Blank text (or text over the transport bound) is rejected as
+ *   `invalid_payload`; unknown scopes/rooms and unseated/unregistered
+ *   senders are rejected with the usual room codes. Mute, rate limit,
+ *   the product length limit and sanitization are CHAT-02.
  */
 
 export interface GatewayDeps {
   auth: AuthConfig;
+  users: UserStore;
   tournaments: TournamentStore;
   registrations: RegistrationStore;
   tables: TableStore;
@@ -145,6 +172,8 @@ export interface GatewayDeps {
   idempotency?: IdempotencyStore;
   /** Disconnect records; defaults to a fresh in-memory store. */
   reconnect?: ReconnectStore;
+  /** Chat messages + history; defaults to a fresh in-memory store. */
+  chat?: ChatStore;
   /** Grace period after a disconnect (ms). Defaults to `RECONNECT_GRACE_MS` (60s). */
   reconnectGraceMs?: number;
   /** Turn length (ms). Defaults to `TURN_TIMEOUT_MS` (20s). */
@@ -237,10 +266,11 @@ function createTableLocks(): (tableId: string, fn: () => Promise<void>) => Promi
 }
 
 export function createGateway(httpServer: HttpServer, deps: GatewayDeps): SocketServer {
-  const { auth, tournaments, registrations, tables } = deps;
+  const { auth, users, tournaments, registrations, tables } = deps;
   const gameStates = deps.gameStates ?? new InMemoryGameStateStore();
   const idempotency = deps.idempotency ?? new InMemoryIdempotencyStore();
   const reconnects = deps.reconnect ?? new InMemoryReconnectStore();
+  const chat = deps.chat ?? new InMemoryChatStore();
   const reconnectGraceMs = deps.reconnectGraceMs ?? RECONNECT_GRACE_MS;
   const turnTimeoutMs = deps.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   const runAtTable = createTableLocks();
@@ -252,6 +282,15 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     cors: { origin: true, credentials: true },
   });
 
+  /** CHAT-01 — send the recent history of one chat room to one socket. */
+  function emitChatHistory(socket: GatewaySocket, scope: ChatScope, scopeId: string): void {
+    socket.emit('chat:history', {
+      scope,
+      scopeId,
+      messages: chat.history(scope, scopeId),
+      serverTime: new Date().toISOString(),
+    });
+  }
   /** Broadcast a hand update to the whole table room (public view only). */
   function broadcastActionUpdated(
     tableId: string,
@@ -458,6 +497,9 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         }
       }
       await socket.join(tournamentRoomId(tournamentId));
+      // CHAT-01 — the joining socket also gets the tournament chat
+      // history, so a player who joins late sees what was said.
+      emitChatHistory(socket, 'tournament', tournamentId);
       ok(ack, { tournamentId });
     });
 
@@ -491,6 +533,10 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       }
       const snapshot = buildGameStateSnapshot(table, gameStates.getHand(tableId), userId);
       socket.emit('game:state', snapshot);
+      // CHAT-01 — table history + tournament history, to this socket
+      // only, so a player who joins late sees what was said.
+      emitChatHistory(socket, 'table', tableId);
+      emitChatHistory(socket, 'tournament', table.tournamentId);
       ok(ack, { tableId });
     });
 
@@ -503,6 +549,79 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       seatedBySocket.get(socket.id)?.delete(tableId);
       await socket.leave(tableRoomId(tableId));
       ok(ack, { tableId });
+    });
+
+    // CHAT-01 — post one chat message to a table room or a tournament
+    // room. Table chat is only for the seated players of that table
+    // (admins may spectate + speak); tournament chat is only for the
+    // registered players of that tournament (or admins). The message
+    // carries the sender's display name + avatar (snapshotted from the
+    // user record) and a server timestamp, and is broadcast to the
+    // scope's room as `chat:new_message` — table chat never leaves its
+    // table, tournament chat reaches every registered player at any
+    // table. The ack carries the stored message, so the sender can
+    // render it immediately (the broadcast reaches them too, and the
+    // UI dedupes by message id).
+    socket.on('chat:send', async (payload: unknown, ack: unknown) => {
+      if (!isRecord(payload)) {
+        fail(socket, ack, 'invalid_payload', 'chat:send requires { scope, scopeId, text }');
+        return;
+      }
+      const scope = payload['scope'];
+      if (!isChatScope(scope)) {
+        fail(socket, ack, 'invalid_payload', 'chat:send requires scope "table" or "tournament"');
+        return;
+      }
+      const scopeId = stringField(payload, 'scopeId');
+      const text = cleanChatText(payload['text']);
+      if (!scopeId || text === null) {
+        fail(
+          socket,
+          ack,
+          'invalid_payload',
+          'chat:send requires { scope, scopeId, text } with non-empty text',
+        );
+        return;
+      }
+      let roomId: string;
+      if (scope === 'table') {
+        const table = await tables.findById(scopeId);
+        if (!table) {
+          fail(socket, ack, 'table_not_found', `table ${scopeId} does not exist`);
+          return;
+        }
+        const seated = table.seats.some((seat) => seat.userId === userId && seat.isActive);
+        if (!seated && !isAdmin) {
+          fail(socket, ack, 'not_seated', 'only seated players may chat at this table');
+          return;
+        }
+        roomId = tableRoomId(scopeId);
+      } else {
+        const tournament = await tournaments.findById(scopeId);
+        if (!tournament) {
+          fail(socket, ack, 'tournament_not_found', `tournament ${scopeId} does not exist`);
+          return;
+        }
+        if (!isAdmin) {
+          const registration = await registrations.findActive(scopeId, userId);
+          if (!registration) {
+            fail(socket, ack, 'not_registered', 'only registered players may chat in this tournament');
+            return;
+          }
+        }
+        roomId = tournamentRoomId(scopeId);
+      }
+      const sender = await users.findById(userId);
+      const message = chat.add({
+        scope,
+        scopeId,
+        userId,
+        displayName: sender ? chatDisplayName(sender) : deriveFullName(socket.data.email),
+        avatarUrl: sender?.avatarUrl ?? null,
+        text,
+      });
+      io.to(roomId).emit('chat:new_message', { ...message, serverTime: message.createdAt });
+      ok(ack, { message });
     });
 
     // WS-03 — resume a dropped session: rejoin the table + tournament
@@ -542,6 +661,10 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       }
       const hand = gameStates.getHand(tableId);
       socket.emit('game:state', buildGameStateSnapshot(table, hand, userId));
+      // CHAT-01 — history again on resume: the socket may have missed
+      // messages while it was down.
+      emitChatHistory(socket, 'table', tableId);
+      emitChatHistory(socket, 'tournament', table.tournamentId);
       if (resumed) {
         io.to(tableRoomId(tableId)).emit('game:player_reconnected', {
           tableId,

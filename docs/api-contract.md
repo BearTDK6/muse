@@ -359,8 +359,11 @@ are live.
 `game:action` with idempotency (see below).
 
 **WS-03 implemented (2026-12-05):** disconnect / reconnect with a 60s
-grace period, `game:reconnect`, and the turn timer (see below);
-`chat:*` (CHAT-01) is not yet handled.
+grace period, `game:reconnect`, and the turn timer (see below).
+
+**CHAT-01 implemented (2026-12-05):** `chat:send` / `chat:new_message`
+/ `chat:history` — table-scoped and tournament-scoped rooms (see
+below).
 
 Connection flow: login → JWT → connect → validate JWT → join tournament
 room → join table room → receive game state snapshot.
@@ -554,9 +557,43 @@ broadcasts the auto-play. Pot and timer are always visible — pot and
 timer sit in the centre of the table and are repeated in the action
 panel header.
 
-Chat is not part of WS-04: the room reserves a docked chat panel in
-the side column ("Chat arrives with CHAT-01") so chat can never cover
-the table (PRD §5.3 Screen 4).
+Chat is part of CHAT-01: the room has a docked chat panel in the side
+column (tabs "Table" / "Tournament") so chat can never cover the table
+(PRD §5.3 Screen 4).
+
+### CHAT-01 — table chat + tournament chat
+
+Client → server:
+
+| Event | Payload | Server answer |
+| --- | --- | --- |
+| `chat:send` | `{ scope: "table" \| "tournament", scopeId, text }` | ack `{ ok: true, message }` + `chat:new_message` to the scope's room |
+
+- Scope `table` (`scopeId` = table id) is only for the seated players
+  of that table (admins may spectate + speak); scope `tournament`
+  (`scopeId` = tournament id) is only for the registered players of
+  that tournament (or admins). Table chat never leaves its table;
+  tournament chat reaches every registered player at any table.
+- `text` is trimmed server-side; blank text (or text over the 2000-char
+  transport bound) is rejected as `invalid_payload`. Unknown scopes →
+  `invalid_payload`; unknown table/tournament → `table_not_found` /
+  `tournament_not_found`; outsiders → `not_seated` / `not_registered`.
+  Mute, rate limit, the product length limit and sanitization are
+  CHAT-02.
+- A message is `{ id, scope, scopeId, userId, displayName, avatarUrl,
+  text, createdAt }`: the display name ("Alice (ali)" / "Alice") and
+  avatar URL are snapshotted from the sender's user record at send
+  time, and `createdAt` is the server timestamp (ISO-8601). The
+  broadcast carries the same message plus `serverTime` (= `createdAt`).
+  The ack carries the stored message, so the sender can render it
+  immediately (the broadcast reaches them too; the UI dedupes by id).
+- History: joining a room also sends `chat:history`
+  (`{ scope, scopeId, messages, serverTime }`, oldest first, at most
+  100) to the joining socket only — `game:join_table` sends both the
+  table and the tournament history, `tournament:join` sends the
+  tournament history, `game:reconnect` sends both again. History is
+  in-memory per room (oldest evicted past 100); persisting chat to the
+  DB is a follow-up, not part of CHAT-01.
 
 ### WS-01 — `game:state` snapshot
 
@@ -584,7 +621,6 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | --- | --- |
 | `tournament:register` | Register for a tournament |
 | `tournament:checkin` | Check in |
-| `chat:send` | Send a message |
 | `chat:typing` | Typing status |
 
 ### Server → Client
@@ -602,7 +638,8 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | `game:player_reconnected` | A dropped player resumed their session — WS-03 |
 | `game:player_eliminated` | Player eliminated |
 | `game:table_balanced` | Table redistribution |
-| `chat:new_message` | New chat message |
+| `chat:new_message` | New chat message — CHAT-01 (table or tournament scope; see §2) |
+| `chat:history` | Recent chat history on join — CHAT-01 (`{ scope, scopeId, messages, serverTime }`) |
 | `leaderboard:updated` | Ranking update |
 
 ## 3. State visibility

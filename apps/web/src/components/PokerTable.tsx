@@ -3,15 +3,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
+  appendChatMessage,
   deriveActionPanel,
   displayName,
   formatCard,
   isRedSuit,
   phaseLabel,
+  replaceChatHistory,
   seatPosition,
   turnRemainingMs,
   TURN_TIMEOUT_MS,
   type Card,
+  type ChatMessage,
   type GameStateSnapshot,
   type PrivateHandView,
   type PublicHandView,
@@ -30,8 +33,8 @@ import {
  * what the public hand view allows, and every action is re-validated
  * through the engine (a rejection surfaces the server's error code).
  *
- * Layout keeps the table clear: chat (CHAT-01, not built yet) lives as
- * a docked panel in the side column, never over the felt.
+ * Layout keeps the table clear: chat (CHAT-01) lives as a docked panel
+ * in the side column, never over the felt.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -142,11 +145,19 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   const [amountState, setAmountState] = useState({ turnKey: 'no-hand', value: '' });
   const [startingHand, setStartingHand] = useState(false);
   const [leftTable, setLeftTable] = useState(false);
+  // CHAT-01 — table chat + tournament chat (tabs in the side column).
+  const [tableChat, setTableChat] = useState<ChatMessage[]>([]);
+  const [tournamentChat, setTournamentChat] = useState<ChatMessage[]>([]);
+  const [chatTab, setChatTab] = useState<'table' | 'tournament'>('table');
+  const [chatDraft, setChatDraft] = useState('');
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [chatSending, setChatSending] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
   const joinedRef = useRef(false);
   const feedKeyRef = useRef(0);
   const actionTimeoutRef = useRef<number | null>(null);
+  const chatTimeoutRef = useRef<number | null>(null);
 
   const hand = snapshot?.hand ?? null;
   const table: PublicTableView | null = snapshot?.table ?? null;
@@ -350,6 +361,25 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
       pushFeed(`Error: ${data?.message ?? data?.error ?? 'unknown error'}`);
     });
 
+    // CHAT-01 — history on join replaces the list for that scope; a new
+    // message appends (deduped by id — the sender gets both the ack and
+    // the broadcast).
+    socket.on('chat:history', (payload: unknown) => {
+      const data = payload as { scope: string; scopeId: string; messages: ChatMessage[] };
+      if (!data || typeof data !== 'object' || !Array.isArray(data.messages)) return;
+      if (data.scope === 'table') setTableChat(replaceChatHistory(data.messages));
+      else if (data.scope === 'tournament') setTournamentChat(replaceChatHistory(data.messages));
+    });
+
+    socket.on('chat:new_message', (payload: unknown) => {
+      const message = payload as ChatMessage;
+      if (!message || typeof message !== 'object' || typeof message.id !== 'string') return;
+      if (message.scope === 'table') setTableChat((prev) => appendChatMessage(prev, message));
+      else if (message.scope === 'tournament') {
+        setTournamentChat((prev) => appendChatMessage(prev, message));
+      }
+    });
+
     return () => {
       socket.disconnect();
       socketRef.current = null;
@@ -463,6 +493,36 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
     setLeftTable(true);
   }
 
+  // CHAT-01 — send the draft to the open tab's room: the table room for
+  // "Table", the whole tournament for "Tournament". The server trims the
+  // text, snapshots the sender's name + avatar, and broadcasts it back
+  // (the ack only confirms it was stored).
+  function sendChat() {
+    const socket = socketRef.current;
+    const text = chatDraft.trim();
+    const scopeId = chatTab === 'table' ? tableId : snapshot?.table.tournamentId;
+    if (!socket || text.length === 0 || !scopeId || chatSending) return;
+    setChatError(null);
+    setChatSending(true);
+    if (chatTimeoutRef.current !== null) window.clearTimeout(chatTimeoutRef.current);
+    chatTimeoutRef.current = window.setTimeout(() => {
+      setChatSending(false);
+      setChatError('No response from the server — try again.');
+    }, 5000);
+    socket.emit('chat:send', { scope: chatTab, scopeId, text }, (res: unknown) => {
+      if (chatTimeoutRef.current !== null) {
+        window.clearTimeout(chatTimeoutRef.current);
+        chatTimeoutRef.current = null;
+      }
+      setChatSending(false);
+      if (isAck(res) && !res.ok) {
+        setChatError(res.message ?? res.error ?? 'Could not send the message');
+      } else {
+        setChatDraft('');
+      }
+    });
+  }
+
   if (hasToken === null) {
     return <p className="text-sm text-text-muted">Loading the game room…</p>;
   }
@@ -511,6 +571,8 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   // Seats ordered so the viewer sits at the bottom centre (index 0);
   // spectators keep seat-number order.
   const orderedSeats = [...table.seats].sort((a, b) => a.seatNumber - b.seatNumber);
+  // CHAT-01 — the messages of the open tab.
+  const chatMessages = chatTab === 'table' ? tableChat : tournamentChat;
   if (mySeat !== null) {
     const myIndex = orderedSeats.findIndex((s) => s.userId === myId);
     if (myIndex > 0) {
@@ -713,7 +775,7 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
           )}
         </section>
 
-        {/* Side column: action panel, event feed, chat placeholder. */}
+        {/* Side column: action panel, event feed, chat. */}
         <aside className="flex flex-col gap-4">
           <section className="rounded-lg border border-border bg-surface p-4" aria-label="Action panel">
             <h2 className="mb-1 text-base font-semibold">Your move</h2>
@@ -858,19 +920,108 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
             )}
           </section>
 
-          <section className="rounded-lg border border-border bg-surface p-4" aria-label="Table chat">
-            <h2 className="mb-2 text-base font-semibold">Table chat</h2>
-            <p className="text-sm text-text-muted">
-              Chat arrives with CHAT-01. It will live here, in this side
-              panel — never over the table.
-            </p>
-            <input
-              type="text"
-              disabled
-              placeholder="Chat is not available yet"
-              aria-label="Table chat (coming with CHAT-01)"
-              className="mt-3 w-full rounded-md border border-border bg-surface-raised px-3 py-2 text-sm opacity-60"
-            />
+          {/* CHAT-01 — docked in the side column, never over the table.
+              "Table" is this table only; "Tournament" reaches every
+              registered player of the tournament. */}
+          <section className="rounded-lg border border-border bg-surface p-4" aria-label="Chat">
+            <div className="mb-2 flex items-center gap-2">
+              <h2 className="text-base font-semibold">Chat</h2>
+              <div className="ml-auto flex gap-1" role="tablist" aria-label="Chat scope">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={chatTab === 'table'}
+                  onClick={() => setChatTab('table')}
+                  className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    chatTab === 'table'
+                      ? 'bg-primary text-white'
+                      : 'border border-border bg-surface-raised hover:bg-surface'
+                  }`}
+                >
+                  Table
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={chatTab === 'tournament'}
+                  onClick={() => setChatTab('tournament')}
+                  className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    chatTab === 'tournament'
+                      ? 'bg-primary text-white'
+                      : 'border border-border bg-surface-raised hover:bg-surface'
+                  }`}
+                >
+                  Tournament
+                </button>
+              </div>
+            </div>
+            {chatMessages.length === 0 ? (
+              <p className="text-sm text-text-muted">
+                {chatTab === 'table'
+                  ? 'No messages at this table yet — say hello to your table.'
+                  : 'No tournament messages yet — this reaches every player.'}
+              </p>
+            ) : (
+              <ul className="flex max-h-64 flex-col gap-2 overflow-y-auto" aria-live="polite">
+                {chatMessages.map((message) => (
+                  <li key={message.id} className="flex gap-2 text-sm">
+                    {message.avatarUrl ? (
+                      <img
+                        src={message.avatarUrl}
+                        alt=""
+                        className="h-6 w-6 shrink-0 rounded-full object-cover"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-raised text-xs font-semibold"
+                      >
+                        {message.displayName.charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="min-w-0">
+                      <span className="font-medium">
+                        {message.userId === myId ? 'You' : message.displayName}
+                      </span>{' '}
+                      <span className="text-xs text-text-muted">
+                        {new Date(message.createdAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                      <span className="block break-words">{message.text}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="mt-3 flex gap-2">
+              <label className="sr-only" htmlFor="chat-input">
+                {chatTab === 'table' ? 'Message the table' : 'Message the tournament'}
+              </label>
+              <input
+                id="chat-input"
+                type="text"
+                value={chatDraft}
+                maxLength={2000}
+                onChange={(e) => setChatDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') sendChat();
+                }}
+                placeholder={chatTab === 'table' ? 'Message the table…' : 'Message the tournament…'}
+                aria-label={chatTab === 'table' ? 'Message the table' : 'Message the tournament'}
+                className="w-full min-w-0 flex-1 rounded-md border border-border bg-surface-raised px-3 py-2 text-sm"
+              />
+              <button
+                type="button"
+                disabled={chatDraft.trim().length === 0 || chatSending}
+                onClick={sendChat}
+                className="shrink-0 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
+              >
+                {chatSending ? 'Sending…' : 'Send'}
+              </button>
+            </div>
+            {chatError !== null && <p className="mt-2 text-sm text-danger">{chatError}</p>}
           </section>
         </aside>
       </div>

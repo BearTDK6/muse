@@ -282,3 +282,57 @@ export function displayName(user: { fullName: string; nickname: string | null } 
   if (!user) return 'Unknown player';
   return user.nickname ? `${user.fullName} (${user.nickname})` : user.fullName;
 }
+
+/**
+ * CHAT-01 — one chat message, as received on `chat:new_message` /
+ * `chat:history`. The display name + avatar are snapshotted server-side
+ * at send time; `createdAt` is the server timestamp (ISO-8601).
+ */
+export interface ChatMessage {
+  id: string;
+  scope: 'table' | 'tournament';
+  scopeId: string;
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  text: string;
+  createdAt: string;
+}
+
+/** How many chat messages the UI keeps per room. */
+export const CHAT_UI_LIMIT = 100;
+
+/** Oldest first (ties broken by id, so the order is stable). */
+export function sortChatMessages(messages: ChatMessage[]): ChatMessage[] {
+  return [...messages].sort(
+    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+  );
+}
+
+/**
+ * Apply a `chat:history` payload: replace the list with the history,
+ * oldest first, deduped by id, capped at `limit`.
+ */
+export function replaceChatHistory(incoming: ChatMessage[], limit: number = CHAT_UI_LIMIT): ChatMessage[] {
+  const seen = new Set<string>();
+  const deduped = sortChatMessages(incoming).filter((message) => {
+    if (seen.has(message.id)) return false;
+    seen.add(message.id);
+    return true;
+  });
+  return deduped.slice(-limit);
+}
+
+/**
+ * Apply one `chat:new_message`: append it unless its id is already in
+ * the list (the sender gets both the ack and the broadcast), capped at
+ * `limit`.
+ */
+export function appendChatMessage(
+  prev: ChatMessage[],
+  incoming: ChatMessage,
+  limit: number = CHAT_UI_LIMIT,
+): ChatMessage[] {
+  if (prev.some((message) => message.id === incoming.id)) return prev;
+  return [...prev, incoming].slice(-limit);
+}
