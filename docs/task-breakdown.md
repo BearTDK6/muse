@@ -501,10 +501,36 @@ created after each dev task lands, per the repo workflow.
   cập nhật (betting đã implemented).
 
 ### ENG-02 — [Muse] Pot manager: main pot, side pots, split pots
+- Status: **dev-done** (dev commit `9b54b4b`, 2026-12-05 13:29 +07) —
+  Issue GitHub #14 (dev, đang mở); QA issue sẽ tạo sau khi comment + đóng #14.
 - Scope: pot accumulation, side pots for uneven all-ins, split-pot
   distribution on tied hands.
 - Acceptance: all-in scenarios from PRD §13.2 produce exact chip totals;
   no chips created or lost (pot conservation test).
+- Dev: `packages/poker-engine/src/pots.ts` mới (thuần, không dependency):
+  `computePots` (layer algorithm trên tổng contribution cả hand: main pot
+  + side pot cho all-in lệch; người đã fold vẫn góp chip nhưng không được
+  thắng pot đó; bet không ai call thành pot chỉ bettor được thắng nên tự
+  trả lại), `distributePot` (chia đều, chip lẻ từng chip một theo chiều
+  kim đồng hồ bắt đầu sau button), `awardPots` (showdown: thắng theo
+  `bestHandFrom7`/`compareHands` từng pot, hòa thì split; thiếu hand của
+  người eligible thì `PotError missing_hand`), `awardToWinner` (một người
+  còn lại thắng hết khi mọi người khác fold), `verifyConservation` (tổng
+  payout = tổng pot = tổng contribution), `accumulateStreetBets`/
+  `potsFromBettingRound` (cầu nối từ betting round: gộp bet từng street
+  thành contribution cả hand), `PotError` với mã ổn định
+  (`invalid_contribution`, `duplicate_player`, `no_eligible_players`,
+  `invalid_pot`, `no_winners`, `unknown_winner`, `duplicate_winner`,
+  `missing_hand`). Test mới `pots.test.ts` (18 test: main/side pot 2–3
+  tầng, folded góp chip, uncalled bet, chia lẻ, royal flush trên board
+  hòa cả 3, short all-in thắng main pot + side pot hòa, conservation
+  ngẫu nhiên 50 hand, pot thật từ betting round qua 2 street);
+  `npm test` 140/140; lint/typecheck pass; `db:validate` valid (task này
+  không đổi schema). Không cần migration, không cần live DB (engine
+  thuần). Bẫy: test royal-flush ban đầu kỳ vọng 1 pot cho contribution
+  334/334/333 — thực tế là 2 tầng (999 cho cả 3 + 2 cho a,b); đã sửa test
+  theo đúng layer algorithm. `docs/poker-engine-spec.md` §3/§4 cập nhật
+  (pots đã implemented).
 
 ### ENG-03 — [Muse] Hand state machine + showdown
 - Scope: `WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN →
