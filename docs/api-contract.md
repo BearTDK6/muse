@@ -356,8 +356,11 @@ in `createAppServer`). Auth, rooms and the `game:state` snapshot below
 are live.
 
 **WS-02 implemented (2026-12-05):** `game:start_hand` (admin only) and
-`game:action` with idempotency (see below); `game:reconnect` (WS-03)
-and `chat:*` (CHAT-01) are not yet handled.
+`game:action` with idempotency (see below).
+
+**WS-03 implemented (2026-12-05):** disconnect / reconnect with a 60s
+grace period, `game:reconnect`, and the turn timer (see below);
+`chat:*` (CHAT-01) is not yet handled.
 
 Connection flow: login → JWT → connect → validate JWT → join tournament
 room → join table room → receive game state snapshot.
@@ -387,6 +390,7 @@ Client → server:
 | --- | --- | --- |
 | `tournament:join` | `{ tournamentId }` | ack `{ ok: true, tournamentId }` |
 | `game:join_table` | `{ tableId }` | ack `{ ok: true, tableId }` + `game:state` snapshot to that socket only |
+| `game:reconnect` | `{ tableId }` | ack `{ ok: true, tableId, reconnected, graceRemainingMs }` + `game:state` snapshot to that socket only (WS-03) |
 | `game:leave_table` | `{ tableId }` | ack `{ ok: true, tableId }` |
 
 Ack protocol: every handler takes an optional ack callback. With an
@@ -453,6 +457,50 @@ hand the same key is a fresh submission. Actions at one table are
 serialized server-side, so two submissions arriving together cannot
 both apply against the same stale hand state.
 
+### WS-03 — disconnect / reconnect with 60s grace
+
+A disconnect never costs a seat or chips: seats live in the table
+store (and the DB) and the live hand in the game-state store, so
+dropping a socket changes neither. When a seated player's socket
+drops, the table room hears `game:player_disconnected`:
+
+```json
+{
+  "tableId": "uuid", "userId": "uuid",
+  "disconnectedAt": "2026-12-05T07:00:00.000Z",
+  "graceEndsAt": "2026-12-05T07:01:00.000Z",
+  "serverTime": "2026-12-05T07:00:00.000Z"
+}
+```
+
+A second tab of the same player still in the room means no
+disconnect is recorded at all.
+
+`game:reconnect` (`{ tableId }`) resumes the session: the player
+rejoins the table + tournament rooms and receives the latest
+`game:state` snapshot (their own hole cards, never the deck). No
+action is ever replayed — the snapshot *is* the current state — and
+the room hears `game:player_reconnected` (`{ tableId, userId,
+serverTime }`). The ack is `{ ok: true, tableId, reconnected,
+graceRemainingMs }`: `reconnected` is true when a disconnect record
+was resumed, `graceRemainingMs` is the grace left at reconnect time
+(0 when expired or absent). Reconnecting after grace still works —
+the seat is kept — the player just may have been auto-played in the
+meantime. Errors: `invalid_payload`, `table_not_found`, `not_seated`
+(admin spectators may reconnect too, with `reconnected: false` when
+they hold no disconnect record).
+
+Turn timer (ENG-04 engine, driven by the gateway): after every deal
+and every action the server arms a turn timer for the player to act
+(20s, PRD §Module 03). When it fires, the fallback (Check if legal,
+else Fold) is applied through the hand machine and broadcast as
+`game:action_updated` with `timeout: true` (plus
+`game:hand_completed` when the hand ends). While the player to act is
+disconnected and still inside grace, the timer waits for grace to end
+instead of firing — the timer only auto-plays *after* grace. A player
+who reconnects after their turn deadline slipped by gets a fresh full
+turn instead of being auto-played the instant they return.
+
 ### WS-01 — `game:state` snapshot
 
 ```json
@@ -479,7 +527,6 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | --- | --- |
 | `tournament:register` | Register for a tournament |
 | `tournament:checkin` | Check in |
-| `game:reconnect` | Reconnect and request a state snapshot |
 | `chat:send` | Send a message |
 | `chat:typing` | Typing status |
 
@@ -494,6 +541,8 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | `game:action_updated` | Action update — WS-02 |
 | `game:community_cards` | Board update |
 | `game:hand_completed` | Hand result — WS-02 (early win; showdown results ride on `game:action_updated`) |
+| `game:player_disconnected` | A seated player dropped; grace window (`disconnectedAt`, `graceEndsAt`) — WS-03 |
+| `game:player_reconnected` | A dropped player resumed their session — WS-03 |
 | `game:player_eliminated` | Player eliminated |
 | `game:table_balanced` | Table redistribution |
 | `chat:new_message` | New chat message |

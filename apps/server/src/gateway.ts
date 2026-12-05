@@ -1,15 +1,19 @@
 import type { Server as HttpServer } from 'node:http';
 import {
   applyHandAction,
+  applyTimeout,
   BettingError,
   completeHand,
   createHand,
+  createTimerForTurn,
   dealHand,
   HandError,
   publicHandView,
   startNextHand,
+  TURN_TIMEOUT_MS,
   type BettingActionType,
   type HandState,
+  type TurnTimer,
 } from '@company-poker-club/poker-engine';
 import { Server as SocketServer, type Socket } from 'socket.io';
 import { bearerToken, verifyJwt, type AuthConfig, type JwtPayload } from './auth.ts';
@@ -22,6 +26,13 @@ import {
   InMemoryIdempotencyStore,
   type IdempotencyStore,
 } from './idempotency.ts';
+import {
+  graceRemainingMs,
+  InMemoryReconnectStore,
+  isWithinGrace,
+  RECONNECT_GRACE_MS,
+  type ReconnectStore,
+} from './reconnect.ts';
 import type { RegistrationStore } from './registrations.ts';
 import type { TableStore } from './tables.ts';
 import type { TournamentStore } from './tournaments.ts';
@@ -91,6 +102,36 @@ import type { TournamentStore } from './tournaments.ts';
  * different origin in dev and the REST API sets no CORS policy either;
  * the JWT is the auth boundary, not the origin. Tightening CORS is a
  * QA-03 (security review) follow-up.
+ *
+ * WS-03 — disconnect / reconnect with a 60s grace period:
+ * - A disconnect never costs a seat or chips: seats live in the table
+ *   store and the live hand in the game-state store, so dropping a
+ *   socket changes neither. The gateway only records *when* a seated
+ *   player dropped (see `reconnect.ts`) and tells the table room with
+ *   `game:player_disconnected` (`graceEndsAt`, so the UI can show a
+ *   "reconnecting…" countdown). A second tab of the same player still
+ *   in the room means no disconnect is recorded at all.
+ * - `game:reconnect` (`{ tableId }`) resumes the session: the player
+ *   rejoins the table + tournament rooms and receives the latest
+ *   `game:state` snapshot (their own hole cards, never the deck). No
+ *   action is replayed — the snapshot *is* the current state — and
+ *   the room hears `game:player_reconnected`. The ack is
+ *   `{ ok: true, tableId, reconnected, graceRemainingMs }`: `reconnected`
+ *   is true when a disconnect record was resumed, `graceRemainingMs`
+ *   is the grace left at reconnect time (0 when expired or absent).
+ *   Reconnecting after grace still works — the seat is kept — the
+ *   player just may have been auto-played in the meantime.
+ * - Turn timer (ENG-04 engine, driven here): after every deal and
+ *   every action the gateway arms a turn timer for the player to act
+ *   (default `TURN_TIMEOUT_MS`, 20s). When it fires, the fallback
+ *   (Check if legal, else Fold) is applied through the hand machine
+ *   and broadcast as `game:action_updated` with `timeout: true`
+ *   (plus `game:hand_completed` when the hand ends). While the player
+ *   to act is disconnected and still inside grace, the timer waits
+ *   for grace to end instead of firing — the timer only auto-plays
+ *   *after* grace. A player who reconnects after their turn deadline
+ *   slipped by gets a fresh full turn instead of being auto-played
+ *   the instant they return.
  */
 
 export interface GatewayDeps {
@@ -102,6 +143,12 @@ export interface GatewayDeps {
   gameStates?: GameStateStore;
   /** Processed action keys; defaults to a fresh in-memory store. */
   idempotency?: IdempotencyStore;
+  /** Disconnect records; defaults to a fresh in-memory store. */
+  reconnect?: ReconnectStore;
+  /** Grace period after a disconnect (ms). Defaults to `RECONNECT_GRACE_MS` (60s). */
+  reconnectGraceMs?: number;
+  /** Turn length (ms). Defaults to `TURN_TIMEOUT_MS` (20s). */
+  turnTimeoutMs?: number;
 }
 
 export interface GatewaySocketData {
@@ -193,11 +240,175 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   const { auth, tournaments, registrations, tables } = deps;
   const gameStates = deps.gameStates ?? new InMemoryGameStateStore();
   const idempotency = deps.idempotency ?? new InMemoryIdempotencyStore();
+  const reconnects = deps.reconnect ?? new InMemoryReconnectStore();
+  const reconnectGraceMs = deps.reconnectGraceMs ?? RECONNECT_GRACE_MS;
+  const turnTimeoutMs = deps.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   const runAtTable = createTableLocks();
+
+  /** Tables each connected socket is seated at (socket id → table ids). */
+  const seatedBySocket = new Map<string, Set<string>>();
 
   const io = new SocketServer(httpServer, {
     cors: { origin: true, credentials: true },
   });
+
+  /** Broadcast a hand update to the whole table room (public view only). */
+  function broadcastActionUpdated(
+    tableId: string,
+    hand: HandState,
+    action: Record<string, unknown>,
+    extra: Record<string, unknown> = {},
+  ): void {
+    io.to(tableRoomId(tableId)).emit('game:action_updated', {
+      tableId,
+      handNumber: hand.handNumber,
+      action,
+      hand: publicHandView(hand),
+      serverTime: new Date().toISOString(),
+      ...extra,
+    });
+  }
+
+  /** Broadcast an early hand win to the whole table room. */
+  function broadcastHandCompleted(tableId: string, hand: HandState): void {
+    io.to(tableRoomId(tableId)).emit('game:hand_completed', {
+      tableId,
+      handNumber: hand.handNumber,
+      hand: publicHandView(hand),
+      winnerId: hand.winnerId,
+      payouts: hand.payouts,
+      serverTime: new Date().toISOString(),
+    });
+  }
+
+  /**
+   * WS-03 — turn-timer driver (ENG-04 engine, driven by the gateway).
+   * One armed timer per table: the `TurnTimer` for the player to act
+   * plus the `setTimeout` that fires it. The stored timer's deadline
+   * is the *turn* deadline and never moves; the timeout only decides
+   * *when* to check it: while the player to act is disconnected and
+   * still inside grace, the check waits for grace to end instead of
+   * firing at the turn deadline.
+   */
+  interface ArmedTimer {
+    timer: TurnTimer;
+    timeout: NodeJS.Timeout;
+  }
+  const armedTimers = new Map<string, ArmedTimer>();
+
+  function clearArmedTimer(tableId: string): void {
+    const armed = armedTimers.get(tableId);
+    if (armed) {
+      clearTimeout(armed.timeout);
+      armedTimers.delete(tableId);
+    }
+  }
+
+  /** When the armed timer should next be checked (grace-aware). */
+  function effectiveFireAtMs(tableId: string, timer: TurnTimer, nowMs: number): number {
+    const record = reconnects.find(timer.playerId, tableId);
+    if (record && isWithinGrace(record, nowMs)) {
+      return Math.max(timer.deadlineMs, record.graceEndsAtMs);
+    }
+    return timer.deadlineMs;
+  }
+
+  function scheduleArmedTimer(tableId: string, timer: TurnTimer): void {
+    const existing = armedTimers.get(tableId);
+    if (existing) clearTimeout(existing.timeout);
+    const nowMs = Date.now();
+    const delayMs = Math.max(0, effectiveFireAtMs(tableId, timer, nowMs) - nowMs);
+    const timeout = setTimeout(() => {
+      void onTurnTimerFired(tableId, timer);
+    }, delayMs);
+    // A pending turn timer must never keep the server process alive.
+    timeout.unref?.();
+    armedTimers.set(tableId, { timer, timeout });
+  }
+
+  /**
+   * Arm (or re-arm) the turn timer for the live hand at a table. A
+   * timer for the same player / hand / street keeps its original
+   * deadline — re-arming must not silently grant a fresh turn.
+   */
+  function armTurnTimer(tableId: string, hand: HandState | null): void {
+    if (!hand) {
+      clearArmedTimer(tableId);
+      return;
+    }
+    const next = createTimerForTurn(hand, Date.now(), { timeoutMs: turnTimeoutMs });
+    if (!next) {
+      clearArmedTimer(tableId);
+      return;
+    }
+    const existing = armedTimers.get(tableId);
+    if (
+      existing &&
+      existing.timer.playerId === next.playerId &&
+      existing.timer.handNumber === next.handNumber &&
+      existing.timer.street === next.street
+    ) {
+      scheduleArmedTimer(tableId, existing.timer);
+      return;
+    }
+    scheduleArmedTimer(tableId, next);
+  }
+
+  /**
+   * One timer check, serialized per table like any other mutation.
+   * Re-arms for the live turn when the timer went stale, waits for
+   * grace when the player to act is still inside it, and otherwise
+   * auto-plays the fallback through the hand machine.
+   */
+  async function onTurnTimerFired(tableId: string, timer: TurnTimer): Promise<void> {
+    await runAtTable(tableId, async () => {
+      const nowMs = Date.now();
+      const hand = gameStates.getHand(tableId);
+      if (!hand) {
+        clearArmedTimer(tableId);
+        return;
+      }
+      const live = createTimerForTurn(hand, nowMs, { timeoutMs: turnTimeoutMs });
+      if (!live) {
+        clearArmedTimer(tableId);
+        return;
+      }
+      // The turn moved on since this timer was armed: arm the live one.
+      if (
+        live.playerId !== timer.playerId ||
+        live.handNumber !== timer.handNumber ||
+        live.street !== timer.street
+      ) {
+        armTurnTimer(tableId, hand);
+        return;
+      }
+      // The player to act is disconnected but still inside grace: wait
+      // for grace to end instead of auto-playing.
+      const record = reconnects.find(timer.playerId, tableId);
+      if (record && isWithinGrace(record, nowMs)) {
+        scheduleArmedTimer(tableId, timer);
+        return;
+      }
+      const result = applyTimeout(hand, timer, nowMs);
+      if (!result.timedOut) {
+        // A reschedule raced the fire, or the turn is not expirable:
+        // re-arm from the live hand.
+        armTurnTimer(tableId, hand);
+        return;
+      }
+      gameStates.setHand(tableId, result.state);
+      broadcastActionUpdated(
+        tableId,
+        result.state,
+        { playerId: timer.playerId, type: result.action?.type },
+        { timeout: true },
+      );
+      if (result.state.phase === 'hand-completed') {
+        broadcastHandCompleted(tableId, result.state);
+      }
+      armTurnTimer(tableId, result.state);
+    });
+  }
 
   io.use((socket, next) => {
     const raw =
@@ -262,6 +473,16 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       }
       await socket.join(tableRoomId(tableId));
       await socket.join(tournamentRoomId(table.tournamentId));
+      if (seated) {
+        // WS-03 — remember the seat so a later socket drop can record
+        // the disconnect (admin spectators hold no seat).
+        let tablesForSocket = seatedBySocket.get(socket.id);
+        if (!tablesForSocket) {
+          tablesForSocket = new Set<string>();
+          seatedBySocket.set(socket.id, tablesForSocket);
+        }
+        tablesForSocket.add(tableId);
+      }
       const snapshot = buildGameStateSnapshot(table, gameStates.getHand(tableId), userId);
       socket.emit('game:state', snapshot);
       ok(ack, { tableId });
@@ -273,8 +494,98 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         fail(socket, ack, 'invalid_payload', 'game:leave_table requires { tableId }');
         return;
       }
+      seatedBySocket.get(socket.id)?.delete(tableId);
       await socket.leave(tableRoomId(tableId));
       ok(ack, { tableId });
+    });
+
+    // WS-03 — resume a dropped session: rejoin the table + tournament
+    // rooms and receive the latest snapshot. No action is ever
+    // replayed — the snapshot *is* the current state — and the seat
+    // and chips are exactly where the hand left them.
+    socket.on('game:reconnect', async (payload: unknown, ack: unknown) => {
+      const tableId = stringField(payload, 'tableId');
+      if (!tableId) {
+        fail(socket, ack, 'invalid_payload', 'game:reconnect requires { tableId }');
+        return;
+      }
+      const table = await tables.findById(tableId);
+      if (!table) {
+        fail(socket, ack, 'table_not_found', `table ${tableId} does not exist`);
+        return;
+      }
+      const seated = table.seats.some((seat) => seat.userId === userId && seat.isActive);
+      if (!seated && !isAdmin) {
+        fail(socket, ack, 'not_seated', 'only seated players may reconnect to this table');
+        return;
+      }
+      const nowMs = Date.now();
+      const record = reconnects.find(userId, tableId);
+      const resumed = record !== null;
+      const graceRemaining = record ? graceRemainingMs(record, nowMs) : 0;
+      if (record) reconnects.clear(userId, tableId);
+      await socket.join(tableRoomId(tableId));
+      await socket.join(tournamentRoomId(table.tournamentId));
+      if (seated) {
+        let tablesForSocket = seatedBySocket.get(socket.id);
+        if (!tablesForSocket) {
+          tablesForSocket = new Set<string>();
+          seatedBySocket.set(socket.id, tablesForSocket);
+        }
+        tablesForSocket.add(tableId);
+      }
+      const hand = gameStates.getHand(tableId);
+      socket.emit('game:state', buildGameStateSnapshot(table, hand, userId));
+      if (resumed) {
+        io.to(tableRoomId(tableId)).emit('game:player_reconnected', {
+          tableId,
+          userId,
+          serverTime: new Date(nowMs).toISOString(),
+        });
+      }
+      // Turn timer: when the deadline slipped by while they were away,
+      // grant a fresh full turn instead of auto-playing the instant
+      // they return; otherwise resume the live timer (grace no longer
+      // applies once they are back).
+      const armed = armedTimers.get(tableId);
+      if (hand && armed && armed.timer.playerId === userId && nowMs >= armed.timer.deadlineMs) {
+        clearArmedTimer(tableId);
+        armTurnTimer(tableId, hand);
+      } else if (armed) {
+        scheduleArmedTimer(tableId, armed.timer);
+      }
+      ok(ack, { tableId, reconnected: resumed, graceRemainingMs: graceRemaining });
+    });
+
+    // WS-03 — a socket drop never costs a seat or chips: record *when*
+    // the seated player dropped (60s grace) and tell the table room.
+    // A second tab of the same player still in the room means no
+    // disconnect is recorded at all. The timer for their turn, if any,
+    // is re-armed so it waits for grace to end instead of firing.
+    socket.on('disconnect', () => {
+      const tableIds = seatedBySocket.get(socket.id);
+      seatedBySocket.delete(socket.id);
+      if (!tableIds || tableIds.size === 0) return;
+      void (async () => {
+        const nowMs = Date.now();
+        for (const tableId of tableIds) {
+          const roomSockets = await io.in(tableRoomId(tableId)).fetchSockets();
+          const stillConnected = roomSockets.some(
+            (roomSocket) => (roomSocket.data as GatewaySocketData).userId === userId,
+          );
+          if (stillConnected) continue;
+          const record = reconnects.record(userId, tableId, nowMs, reconnectGraceMs);
+          io.to(tableRoomId(tableId)).emit('game:player_disconnected', {
+            tableId,
+            userId,
+            disconnectedAt: new Date(record.disconnectedAtMs).toISOString(),
+            graceEndsAt: new Date(record.graceEndsAtMs).toISOString(),
+            serverTime: new Date(nowMs).toISOString(),
+          });
+          const armed = armedTimers.get(tableId);
+          if (armed) scheduleArmedTimer(tableId, armed.timer);
+        }
+      })();
     });
 
     // WS-02 — deal a hand at a table (admin only). When a hand is already
@@ -351,6 +662,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
             });
           }
           gameStates.setHand(tableId, hand);
+          armTurnTimer(tableId, hand);
           const serverTime = new Date().toISOString();
           io.to(tableRoomId(tableId)).emit('game:hand_started', {
             tableId,
@@ -465,25 +777,11 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
             action: actionEcho,
           };
           idempotency.record(tableId, userId, next.handNumber, key, result);
-          const serverTime = new Date().toISOString();
-          const publicView = publicHandView(next);
-          io.to(tableRoomId(tableId)).emit('game:action_updated', {
-            tableId,
-            handNumber: next.handNumber,
-            action: actionEcho,
-            hand: publicView,
-            serverTime,
-          });
+          broadcastActionUpdated(tableId, next, actionEcho);
           if (next.phase === 'hand-completed') {
-            io.to(tableRoomId(tableId)).emit('game:hand_completed', {
-              tableId,
-              handNumber: next.handNumber,
-              hand: publicView,
-              winnerId: next.winnerId,
-              payouts: next.payouts,
-              serverTime,
-            });
+            broadcastHandCompleted(tableId, next);
           }
+          armTurnTimer(tableId, next);
           if (isAck(ack)) ack(result);
         } catch {
           fail(socket, ack, 'internal_error', 'failed to apply the action');

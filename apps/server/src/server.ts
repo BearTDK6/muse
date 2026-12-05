@@ -54,6 +54,13 @@ export interface AppConfig {
    * own store so they can seed a hand and assert on the snapshot.
    */
   gameStates?: GameStateStore;
+  /**
+   * WS-03 — gateway timing overrides (tests only): grace after a
+   * disconnect and turn length in ms. Production uses the defaults
+   * (60s grace, 20s turn).
+   */
+  reconnectGraceMs?: number;
+  turnTimeoutMs?: number;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -1184,7 +1191,15 @@ export function createAppServer(config: AppConfig): Server {
 
   // WS-01 — Socket.IO gateway on the same HTTP server: JWT auth on
   // connect, tournament/table rooms, `game:state` snapshot.
-  createGateway(server, { auth, tournaments, registrations, tables, gameStates });
+  createGateway(server, {
+    auth,
+    tournaments,
+    registrations,
+    tables,
+    gameStates,
+    reconnectGraceMs: config.reconnectGraceMs,
+    turnTimeoutMs: config.turnTimeoutMs,
+  });
 
   return server;
 }
