@@ -272,6 +272,39 @@ created after each dev task lands, per the repo workflow.
   `POST /api/tournaments/:id/checkin`.
 - Acceptance: only registered players can check in; countdown shows
   server time, not browser time.
+- Status: **dev-done** (2026-12-05 12:03 +07) — Issue GitHub #10 (dev,
+  đang mở, chờ QA). Dev commit `532f6ec`.
+- Dev: `POST /api/tournaments/:id/checkin` (đăng ký active `REGISTERED`
+  → `CHECKED_IN`, đúng row cũ; chưa đăng ký hoặc đã hủy → 409
+  `not_registered`, không tạo row; check-in lần 2 → 409
+  `already_checked_in`; sau STARTING → 409 `checkin_closed`; mở khi
+  DRAFT/REGISTRATION/CHECK_IN), `GET /api/tournaments/:id/waiting-room`
+  (tournament + `serverTime` là giờ server lúc trả response +
+  `startsAt` + participants kèm public profile + `registeredCount` /
+  `checkedInCount` / `total` / `seatsLeft`, cũ nhất trước). Countdown
+  chạy theo giờ server: client lấy offset = `serverTime - Date.now()`
+  mỗi lần fetch rồi tick `startsAt - (Date.now() + offset)`. Không cần
+  migration mới (status `CHECKED_IN` đã có trong enum từ DB-01).
+  `RegistrationStore.checkIn` mới (in-memory + Prisma).
+  `docs/api-contract.md` §1.6. Trang waiting-room web
+  `/tournaments/:id` (participants Ready/Not ready, countdown theo giờ
+  server, settings, nút Check in/Register; token JWT đọc từ
+  localStorage `cpc_token`, chưa có trang login nên không token thì
+  hiện trạng thái "sign in" thay vì dữ liệu giả). `SiteNav` bọc
+  `usePathname()` trong `<Suspense>` (Next 16 `cacheComponents` bắt
+  buộc khi có route động, theo docs `blocking-prerender-client-hook.md`
+  trong Next đã cài); page `[id]` đọc `params` trong child component
+  sau `<Suspense>` nên build ra Partial Prerender. Test mới
+  `apps/server/test/trn-03.test.ts` (6 test); root `npm test` 77/77;
+  lint/typecheck pass; `next build` web pass. Live trên Postgres 16
+  trống `pokerclub_trn03`: migrate deploy sạch + re-deploy idempotent;
+  21/21 check pass (đăng ký 201, check-in 200 `CHECKED_IN`, chưa đăng
+  ký → 409 `not_registered`, lần 2 → 409 `already_checked_in`,
+  `serverTime` nằm trong cửa sổ request, countdown đúng 3600s,
+  counts 2/1/1/18, participants đúng thứ tự + ready state, anon 401,
+  tournament lạ 404, hủy rồi check-in → 409, đăng ký lại 201, sau
+  STARTING → 409 `checkin_closed`, DB đúng 2 row không duplicate);
+  web `next start` trả `/tournaments/:id` 200 với shell fallback.
 
 ### TRN-04 — [Muse] Tournament start: lock list + auto table assignment
 - Scope: start transitions Draft → Starting, uses `balanceTables`
