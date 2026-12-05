@@ -1020,7 +1020,7 @@ created after each dev task lands, per the repo workflow.
 - QA: issue QA #50 đã tạo — đang chờ QA.
 
 ### LB-01b — [Muse] Multi-table merge: wire ENG-04 into the gateway
-- Status: **dev-done** (2026-12-05) — Issue GitHub #51 (dev, đã đóng); QA issue #52 (đang chờ QA).
+- Status: **qa-passed** (2026-12-05 19:53 +07, QA issue #52 đã comment + đóng) — dev commit `5af7b1c` + docs `0c0a3ba` trên `main`; QA: `npm test` 239/239, lint/typecheck pass, `db:validate` valid, script QA độc lập `hidden_files/qa-lb01b-verify.ts` 63/63, 61/61, 61/61 × 3 lần, live 41/41 WS + 39/39 shell trên server thật + Postgres, CI run `47520692902` trên `0c0a3ba` xanh cả 2 job. Không phát hiện lỗi.
 - Scope: follow-up của LB-01 — khi số người còn lại vừa đủ ít bàn hơn,
   gateway merge các bàn giữa các hand (không bao giờ giữa hand), người
   chơi được chuyển bàn vẫn nhận `game:state` và chơi tiếp trên bàn còn
