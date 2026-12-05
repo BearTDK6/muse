@@ -130,7 +130,7 @@ created after each dev task lands, per the repo workflow.
   không đổi dù gửi kèm trong body, `GET /me` + `GET /users/:id` đúng,
   nickname `null` xóa được và đã persist trong DB, nickname 31 ký tự →
   400, không token → 401, user lạ → 404; `docs/api-contract.md` §1.2.
-  Issue GitHub #6 (dev, đang chờ đóng), QA issue sẽ tạo sau.
+  Issue GitHub #6 (dev, đã đóng), QA issue #33 đang chờ QA.
 
 ### AUTH-03 — [Muse] Admin user management (disable/enable)
 - Scope: admin-only list users, disable/enable account; disabled users
