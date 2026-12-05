@@ -147,7 +147,7 @@ created after each dev task lands, per the repo workflow.
 - Acceptance: disabled user gets a clear login error; admin actions are
   written to `audit_logs`.
 - Status: **dev-done** (commit `86e388f`, 2026-12-05 11:11 +07) — Issue
-  GitHub #7 (dev), QA issue đang chờ tạo sau khi push.
+  GitHub #7 (dev, đã đóng), QA issue #34 đang chờ QA.
 - Dev: `GET /api/admin/users` (admin-only, `?limit=` 1–100/`?offset=`,
   full user shape incl. email/status, total) + `PATCH
   /api/admin/users/:id/status` (`ACTIVE`/`DISABLED`; đổi status ghi
