@@ -27,6 +27,11 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Generate the real Prisma Client before typecheck: `npm ci`'s
+      # postinstall leaves the stub client in place (it finds no
+      # schema at the repo root), so typecheck would silently pass
+      # against `any` types and miss real errors (TRN-02 QA).
+      - run: npm run db:generate --workspace @company-poker-club/server
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test

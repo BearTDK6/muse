@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
 import type {
   RegisterResult,
@@ -110,7 +111,14 @@ export class PrismaAuditLogStore implements AuditLogStore {
         action: input.action,
         entity: input.entity,
         entityId: input.entityId ?? null,
-        detail: input.detail ?? undefined,
+        // JSON round-trip: guarantees the detail is JSON-serializable
+        // and yields `any`, which satisfies Prisma's Json input type
+        // under both the generated client and the postinstall stub
+        // client (`npm ci` alone leaves the stub in place).
+        detail:
+          input.detail == null
+            ? undefined
+            : JSON.parse(JSON.stringify(input.detail)),
       },
     });
     return toAuditEntry(row);
@@ -215,7 +223,10 @@ export class PrismaRegistrationStore implements RegistrationStore {
     maxPlayers: number,
   ): Promise<RegisterResult> {
     try {
-      const registration = await this.db.$transaction(async (tx) => {
+      // `tx` is annotated explicitly: under the postinstall stub client
+      // (`npm ci` without `prisma generate`) the callback has no
+      // contextual type and tsc reports TS7006 (implicit any).
+      const registration = await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
         const existing = await tx.tournamentRegistration.findUnique({
           where: { tournamentId_userId: { tournamentId, userId } },
         });
