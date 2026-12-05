@@ -6,3 +6,5 @@ export * from './hand.ts';
 export * from './points.ts';
 export * from './pots.ts';
 export * from './seating.ts';
+export * from './tables.ts';
+export * from './timer.ts';

@@ -4,10 +4,9 @@ Source: PRD §Module 03 (`docs/prd.md`). This is deliverable 4 of the five
 follow-up deliverables named in issue #1 — and the one the PRD says to
 clarify first, because it decides the correctness and fairness of the game.
 
-Status: **implemented in part** — `packages/poker-engine` already contains
-the tested core below. Betting rounds, the pot manager and the hand state
-machine are implemented; timers, auto Check/Fold and elimination handling
-are tracked as small issues in `docs/task-breakdown.md` (ENG-04).
+Status: **implemented** — `packages/poker-engine` contains the tested
+core below. Betting rounds, the pot manager, the hand state machine,
+the action timer and table merging are implemented.
 
 ## 1. Rules
 
@@ -41,14 +40,15 @@ WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN → HAND_COMPLETED
 | `betting.ts` | Betting rounds: turn order, legal actions per street (Fold / Check / Call / Bet / Raise / All-in), min-raise + short all-in reopen rules, server-side validation (`BettingError` codes), immutable `applyAction`, `advanceStreet` | `betting.test.ts` |
 | `pots.ts` | Pot manager: main pot + side pots from total hand contributions (layer algorithm), split-pot distribution with odd chips clockwise from after the button, showdown awards via `bestHandFrom7`/`compareHands`, early-win award, pot-conservation check, `potsFromBettingRound` bridge from betting rounds | `pots.test.ts` |
 | `hand.ts` | Hand state machine: `WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN → HAND_COMPLETED → NEXT_HAND`, dealing (CSPRNG shuffle, burn cards), street advance, early win when one player remains (no further board revealed), showdown via `bestHandFrom7` + `awardPots` with last-aggressor-first reveal order, button advance + elimination on the next hand, public/private state views (deck never leaves the server) | `hand.test.ts` |
+| `timer.ts` | Action timer: 20s per turn (`TURN_TIMEOUT_MS`), optional 10s extension (`extendTimer`), `createTimerForTurn` for the player to act, `timeRemainingMs` / `isTimedOut`, `fallbackActionForTurn` (Check if legal, else Fold), `applyTimeout` — applies the fallback through the hand machine; stale timers (wrong player / hand / street) and pre-deadline ticks are no-ops, so a server tick can only fire once for the right player on the right turn | `timer.test.ts` |
+| `tables.ts` | Final-table merge: `canMergeTables` (true only between hands), `mergeTables` (throws `TableError('merge_mid_hand')` mid-hand; no-op when no table can dissolve; otherwise rebalances survivors with `balanceTables` and keeps surviving table ids), `mergeWouldDissolveTable` | `tables.test.ts` |
 | `points.ts` | Fixed ranking points (100 / 80 / 65 / 55 / 45 / 30 / 20 / 10) | `blinds-points.test.ts` |
 
 Run: `npm test` (Node ≥ 22, no dependencies, `node:test`).
 
 ## 4. Still to build (see ENG-* issues)
 
-- **Action timer + elimination** (ENG-04) — 20s timer, auto Check/Fold,
-  elimination when chips hit 0, final-table merge between hands only.
+- _(none — the engine core is complete; remaining work is realtime, chat, leaderboard, admin and QA packs.)_
 
 ## 5. Fairness invariants (must hold in every test)
 
