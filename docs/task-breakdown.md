@@ -107,14 +107,16 @@ created after each dev task lands, per the repo workflow.
   `GET /api/users/me`.
 - Acceptance: whitelisted email logs in; non-whitelisted email is
   rejected; `GET /api/users/me` requires a valid token.
-- Status: dev-done — commit `687f222`; `POST /api/auth/login` (whitelist
+- Status: qa-passed — dev commit `687f222`; QA issue #32 ĐẠT 2026-12-05 11:00 +07 (clone `/home/hatch/qa-db-02`, `main` `489a97c`): `POST /api/auth/login` (whitelist
   check, JWT HS256 via node:crypto, find-or-create user) + `GET
   /api/users/me` (Bearer required) live; 9 test AUTH-01 mới, `npm test`
-  50/50, lint/typecheck pass; live smoke trên Postgres 16 trống
-  (`pokerclub_auth01`): whitelisted login → 200 + JWT, `/me` → 200,
+  50/50, lint/typecheck pass; live trên Postgres 16 trống
+  (`pokerclub_auth01_qa`): whitelisted login → 200 + JWT, `/me` → 200,
   non-whitelisted → 403 `not_whitelisted`, email sai → 400, `/me`
-  không token/token rác → 401, đúng 1 row `User` được tạo; issue
-  GitHub #5.
+  không token/token rác/hết hạn → 401, disabled → 403
+  `account_disabled`, login lần 2 không tạo user trùng; CI run
+  `47475266452` trên `489a97c` completed/success; issue
+  GitHub #5 (dev, đã đóng), #32 (QA, đã đóng).
 
 ### AUTH-02 — [Muse] User profile + nickname/avatar
 - Scope: profile read/update, nickname + avatar URL, department field.
