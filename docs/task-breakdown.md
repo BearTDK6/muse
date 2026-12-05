@@ -727,9 +727,51 @@ created after each dev task lands, per the repo workflow.
   — persist kết quả hand về seat/DB là việc của LB-01.
 
 ### WS-03 — [Muse] Disconnect / reconnect with 60s grace
+- Status: **dev-done** (2026-12-05 15:59 +07, dev commit `8934a5f`) —
+  Issue GitHub #19 (dev, đang mở); QA issue chưa tạo.
 - Scope: keep seat + chips on disconnect, `game:reconnect` returns the
   latest snapshot, no action replay, timer auto-plays after grace.
 - Acceptance: refresh mid-hand restores the exact state; chips unchanged.
+- Dev notes: `apps/server/src/reconnect.ts` mới (`InMemoryReconnectStore`:
+  record (user, table) + `disconnectedAtMs`/`graceEndsAtMs`, grace mặc
+  định `RECONNECT_GRACE_MS` = 60.000; `graceRemainingMs`/`isWithinGrace`).
+  `gateway.ts` thêm `disconnect` handler (chỉ ghi khi không còn socket
+  nào của user đó trong room — tab thứ 2 còn mở thì không ghi; broadcast
+  `game:player_disconnected` với `disconnectedAt`/`graceEndsAt`),
+  `game:reconnect` (`{ tableId }`: seated hoặc admin; clear record,
+  rejoin table + tournament room, emit `game:state` snapshot mới nhất,
+  broadcast `game:player_reconnected` khi resume thật; ack
+  `{ ok, tableId, reconnected, graceRemainingMs }`; reconnect sau grace
+  vẫn được — ghế giữ nguyên, chỉ có thể đã bị auto-play),
+  và turn-timer driver (ENG-04 engine: `createTimerForTurn`/
+  `applyTimeout` sau mỗi deal/action; `game:action_updated` khi timeout
+  có thêm `timeout: true` + `game:hand_completed` khi hand kết thúc;
+  deadline của turn không bao giờ dời — chỉ thời điểm kiểm tra dời tới
+  cuối grace khi người tới lượt đang disconnect trong grace; reconnect
+  sau deadline được cấp turn mới nguyên 20s; timer `unref` để không giữ
+  process). `server.ts` chuyển tiếp `reconnectGraceMs`/`turnTimeoutMs`
+  (mặc định 60s/20s; test inject giá trị ngắn). `docs/api-contract.md`
+  §2 cập nhật (WS-03 events, grace, timer). Không cần migration, không
+  cần live DB cho gateway (chỉ thêm store in-memory). Test mới
+  `ws-03.test.ts` (6 test qua stack HTTP+WS thật, timeout inject
+  300–1000ms / grace 900–5000ms); `npm test` 200/200; lint/typecheck
+  pass; `db:validate` valid. Live dev trên server thật + Postgres 16
+  trống `pokerclub_ws03` (script `/home/hatch/live-dev-ws03.sh` +
+  `/home/hatch/live-ws03.mjs`, secret qua env caller): 32/32 check WS +
+  20/20 check shell pass (start_hand, UTG call, disconnect →
+  `player_disconnected` grace đúng 60s, hand đánh tới flop pot 300 khi
+  vắng mặt, reconnect → snapshot flop đúng hole cards/pot 300/ghế 10000,
+  không replay action, `player_reconnected`, chơi tiếp được, admin
+  reconnect `reconnected: false`, table lạ → `table_not_found`; migrate
+  deploy sạch + idempotent; DB đúng 1 `PokerTable` + 3 `TableSeat` + 1
+  audit `tournament.start`). Bẫy: (1) test nghe broadcast trên socket
+  của chính người disconnect thì không bao giờ nhận được (dealer ngẫu
+  nhiên nên UTG có thể là bất kỳ ai) — phải chọn observer socket khác
+  người disconnect. (2) Script live gắn collector `action_updated`
+  sau khi UTG đã call nên miss broadcast đầu và kẹt ở `waitFor` — gắn
+  collector trước khi action đầu tiên diễn ra. Grace-expiry auto-play
+  live không chạy (server thật dùng 60s/20s) — đã cover bằng test
+  inject timing.
 
 ### WS-04 — [Muse] Poker table UI (game room)
 - Scope: table, seats, hole/community cards, pot, blinds, dealer button,
