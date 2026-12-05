@@ -308,6 +308,44 @@ test('ADMIN-01: overview live tables show seats and a hand summary, never hole c
   assert.equal(typeof (liveAfter.hand as { toActPlayerId: string }).toActPlayerId, 'string');
   assert.equal(JSON.stringify(after).includes('holeCards'), false);
   assert.equal(JSON.stringify(after).includes('"deck"'), false);
+
+  // QA ADMIN-01 regression: the finished hand stays in the game state
+  // store until the next hand is dealt (the table UI needs it for the
+  // results banner), but the overview must report `hand: null` between
+  // hands — a stale `hand-completed` summary is not a live hand.
+  const playerSockets = new Map<string, Socket>();
+  for (const [token, id] of [
+    [alice.token, ctx.alice.id],
+    [bob.token, ctx.bob.id],
+    [carol.token, ctx.carol.id],
+  ] as const) {
+    const socket = connect(ctx.base, token);
+    t.after(() => socket.close());
+    await awaitConnect(socket);
+    assert.deepEqual(await emitAck(socket, 'game:join_table', { tableId }), {
+      ok: true,
+      tableId,
+    });
+    playerSockets.set(id, socket);
+  }
+  let foldKey = 0;
+  for (let i = 0; i < 10; i++) {
+    const current = await getOk(ctx.base, admin.token, '/api/admin/overview');
+    const liveCurrent = (current.liveTables as Record<string, unknown>[])[0]!;
+    if (liveCurrent.hand === null) break;
+    const toAct = (liveCurrent.hand as { toActPlayerId: string | null }).toActPlayerId;
+    if (toAct === null) break;
+    const ack = await emitAck(playerSockets.get(toAct)!, 'game:action', {
+      tableId,
+      action: 'fold',
+      idempotencyKey: `qa-admin01-fold-${foldKey++}`,
+    });
+    assert.equal(ack.ok, true, JSON.stringify(ack));
+  }
+  const finished = await getOk(ctx.base, admin.token, '/api/admin/overview');
+  assert.equal((finished.liveTables as Record<string, unknown>[])[0]!.hand, null);
+  assert.equal(JSON.stringify(finished).includes('holeCards'), false);
+  assert.equal(JSON.stringify(finished).includes('"deck"'), false);
 });
 
 test('ADMIN-01: audit-log requires admin, is newest-first and paginates', async (t) => {

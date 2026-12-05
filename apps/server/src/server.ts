@@ -308,11 +308,16 @@ export function createAppServer(config: AppConfig): Server {
    * needs to see on the dashboard: phase, pot, board size, how many
    * are still in, and whose turn it is. Built from the *public* hand
    * view, so no hole cards (and never the deck) can leak through it.
+   * A hand that already finished (`hand-completed`) stays in the game
+   * state store until the next hand is dealt — the table UI needs it
+   * for the results banner — but it is not a live hand, so the
+   * overview reports `hand: null` between hands (QA ADMIN-01).
    */
   function liveHandSummary(tableId: string): Record<string, unknown> | null {
     const hand = gameStates.getHand(tableId);
     if (!hand) return null;
     const view = publicHandView(hand);
+    if (view.phase === 'hand-completed') return null;
     return {
       phase: view.phase,
       handNumber: view.handNumber,
