@@ -325,10 +325,10 @@ created after each dev task lands, per the repo workflow.
   (20 → 4×5), assigns dealer buttons, creates `poker_tables` rows.
 - Acceptance: starting with 20 registered players creates 4 tables of 5;
   registration closes at start.
-- Status: **dev-done** (2026-12-05 12:24 +07) — Issue GitHub #11 (dev,
-  đang mở, chờ comment + đóng); QA issue chưa tạo. Dev commit `fbebafa`
+- Status: **qa-passed** (2026-12-05 12:30 +07) — Issue GitHub #11 (dev, đã đóng); QA issue #38 đã comment kết quả + đóng. Dev commit `fbebafa`
   (`TRN-04: Tournament start: lock list + auto table assignment`,
-  10 files, +828 dòng) + commit docs này.
+  10 files, +828 dòng) + commit docs này. Dev-done lúc 12:20 +07 (giờ ghi
+  trong breakdown trước đây là 12:24, đã sửa cho khớp commit thật).
 - Dev: `POST /api/admin/tournaments/:id/start` (admin-only, từ
   DRAFT/REGISTRATION/CHECK_IN → STARTING; < 2 người đăng ký → 409
   `not_enough_players`; đã STARTING trở đi → 409
@@ -358,7 +358,21 @@ created after each dev task lands, per the repo workflow.
   (`REGISTERED` + `CHECKED_IN`) theo đúng acceptance ("20 registered
   players"); chưa có nút Start trên web — follow-up cho WS-04 /
   ADMIN-01.
-- QA: (chờ chạy)
+- QA: **ĐẠT** (2026-12-05 12:30 +07, issue #38, clone đã được phép
+  `/home/hatch/qa-db-02` ở `main` `4be61d6`): `npm ci` pass; lint exit 0,
+  typecheck exit 0, `db:validate` valid; `npm test` 86/86; `prisma migrate
+  deploy` sạch trên Postgres 16 trống `pokerclub_qa_trn04` (DB-01+DB-02+
+  DB-03+TRN-04), re-deploy idempotent; live 47/47 check pass (start 200 →
+  STARTING, 4 bàn × 5 ghế, đúng 1 dealer/bàn, 10000 chips/ghế, 20 userId
+  distinct, `GET /tables` rỗng trước start, start 1 người → 409
+  `not_enough_players` không tạo bàn, start lần 2 → 409, đăng ký/check-in/
+  hủy sau start → 409 đúng mã, player 403/anon 401/lạ 404, DB đúng 4
+  `PokerTable` + 20 `TableSeat` + 1 audit `tournament.start` với detail
+  `playerCount: 20, tableCount: 4`); web `next build` pass; CI run
+  `47483351911` trên `4be61d6` completed/success, cả 2 job xanh. Lần chạy
+  live đầu fail giả 41/47 do `@prisma/client` chưa generate sau `npm ci`
+  (bẫy đã biết từ QA TRN-02) — chạy `db:generate` rồi chạy lại thì pass.
+  Live script QA mới: `/home/hatch/live-qa-trn04.sh`.
 
 ### TRN-05 — [Muse] Blind clock + pause/resume/cancel (admin)
 - Scope: server-side blind timer from `blindLevelAt`, admin
