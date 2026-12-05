@@ -1,9 +1,11 @@
 # Backend API Contract
 
 Source: PRD §9 (Realtime WebSocket Design) and §11 (API Specification).
-Status: **specification only** — the server skeleton (`apps/server`) currently
-serves only `GET /health`. Each endpoint/event below is a small issue in
-`docs/task-breakdown.md` (API-* / WS-*).
+Status: **specification only, except §1.1** — the server skeleton
+(`apps/server`) serves `GET /health` plus the AUTH-01 endpoints
+(`POST /api/auth/login`, `GET /api/users/me`). Each remaining
+endpoint/event below is a small issue in `docs/task-breakdown.md`
+(API-* / WS-*).
 
 ## 1. REST API
 
@@ -33,6 +35,27 @@ Error shape (all endpoints):
 ```json
 { "error": "not_found", "message": "Tournament not found" }
 ```
+
+### 1.1 Auth — implemented (AUTH-01)
+
+JWT is HS256, signed with `JWT_SECRET` (node:crypto, no extra dependency).
+Payload: `{ "sub": "<user id>", "email": "...", "role": "PLAYER|ADMIN", "iat": ..., "exp": ... }`.
+Lifetime: `JWT_EXPIRES_IN_SECONDS` (default 86400 = 24h). The whitelist is
+`AUTH_ALLOWED_EMAILS` (comma-separated, case-insensitive).
+
+**`POST /api/auth/login`** — body `{ "email": "...", "fullName": "..." }`
+(`fullName` optional; derived from the email local part when absent).
+Whitelisted email → 200 `{ "token": "<jwt>", "user": { ... } }`; the user
+row is created on first login (find-or-create by email). Non-whitelisted
+email → 403 `{ "error": "not_whitelisted" }`; disabled account → 403
+`{ "error": "account_disabled" }`; missing/invalid email → 400
+`{ "error": "validation_error" }`.
+
+**`GET /api/users/me`** — header `Authorization: Bearer <token>`.
+Valid token → 200 with the current user
+(`id`, `email`, `fullName`, `nickname`, `avatarUrl`, `department`, `role`,
+`status`, `createdAt`). Missing, malformed, or expired token → 401
+`{ "error": "unauthorized" }`.
 
 ## 2. WebSocket events (Socket.IO)
 

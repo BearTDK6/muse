@@ -107,6 +107,14 @@ created after each dev task lands, per the repo workflow.
   `GET /api/users/me`.
 - Acceptance: whitelisted email logs in; non-whitelisted email is
   rejected; `GET /api/users/me` requires a valid token.
+- Status: dev-done — commit pending; `POST /api/auth/login` (whitelist
+  check, JWT HS256 via node:crypto, find-or-create user) + `GET
+  /api/users/me` (Bearer required) live; 9 test AUTH-01 mới, `npm test`
+  50/50, lint/typecheck pass; live smoke trên Postgres 16 trống
+  (`pokerclub_auth01`): whitelisted login → 200 + JWT, `/me` → 200,
+  non-whitelisted → 403 `not_whitelisted`, email sai → 400, `/me`
+  không token/token rác → 401, đúng 1 row `User` được tạo; issue
+  GitHub #5.
 
 ### AUTH-02 — [Muse] User profile + nickname/avatar
 - Scope: profile read/update, nickname + avatar URL, department field.

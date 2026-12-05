@@ -1,32 +1,39 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { parseAllowedEmails } from './auth.ts';
+import { PrismaUserStore } from './db.ts';
+import { createAppServer } from './server.ts';
+import { InMemoryUserStore } from './users.ts';
 
 /**
- * Minimal API server skeleton (PRD §11).
- * Only /health is live in this INIT; the full REST + WebSocket surface is
- * specified in docs/api-contract.md and tracked in docs/task-breakdown.md.
+ * Company Poker Club — API server entrypoint (PRD §11).
+ * Wires the HTTP factory (`server.ts`) with the Prisma user store when
+ * DATABASE_URL is set; without a DB it falls back to an in-memory store
+ * (dev-only, login state does not persist across restarts).
  */
 
 const PORT = Number(process.env.PORT ?? 3001);
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(body));
+const jwtSecret = process.env.JWT_SECRET ?? 'dev-only-secret-change-me';
+if (!process.env.JWT_SECRET) {
+  console.warn('[auth] JWT_SECRET is not set — using an insecure dev default. Set JWT_SECRET in production.');
 }
 
-const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-  if (req.method === 'GET' && url.pathname === '/health') {
-    sendJson(res, 200, { status: 'ok', service: 'company-poker-club', version: '0.1.0' });
-    return;
-  }
-  if (req.method === 'GET' && url.pathname === '/') {
-    sendJson(res, 200, {
-      service: 'company-poker-club',
-      docs: 'See docs/api-contract.md for the full API surface.',
-    });
-    return;
-  }
-  sendJson(res, 404, { error: 'not_found', path: url.pathname });
+const allowedEmails = parseAllowedEmails(process.env.AUTH_ALLOWED_EMAILS);
+if (allowedEmails.size === 0) {
+  console.warn('[auth] AUTH_ALLOWED_EMAILS is empty — no email can log in until the whitelist is configured.');
+}
+
+const users = process.env.DATABASE_URL ? new PrismaUserStore() : new InMemoryUserStore();
+if (!process.env.DATABASE_URL) {
+  console.warn('[auth] DATABASE_URL is not set — using an in-memory user store (dev-only).');
+}
+
+const server = createAppServer({
+  auth: {
+    jwtSecret,
+    jwtExpiresInSeconds: Number(process.env.JWT_EXPIRES_IN_SECONDS ?? 86400),
+    allowedEmails,
+  },
+  users,
 });
 
 server.listen(PORT, () => {
