@@ -181,6 +181,26 @@ created after each dev task lands, per the repo workflow.
   (name, max 20, starting chips 10,000, blinds, blind interval 10 min).
 - Acceptance: admin creates a tournament with defaults; validation
   rejects max players > 20 or starting chips ≤ 0.
+- Status: **dev-done** (commit `a5e06a9`, 2026-12-05 11:26 +07) — Issue
+  GitHub #8 (dev, đã đóng); QA issue #35 đang chờ QA.
+- Dev: `POST /api/tournaments` (admin-only, 201, PRD defaults
+  20/10000/50/100/10, status DRAFT), `GET /api/tournaments` (paginated,
+  oldest first, any authenticated user), `GET /api/tournaments/:id`,
+  `PATCH /api/tournaments/:id` (admin-only, DRAFT-only → 409
+  `tournament_not_editable` khi đã rời DRAFT; `status` không patch được,
+  validation chạy trên giá trị đã merge nên `smallBlind` vượt `bigBlind`
+  hiện tại cũng bị chặn). Không cần migration mới (bảng `Tournament` đã
+  có từ DB-01). `TournamentStore` mới (in-memory + Prisma) +
+  `updateStatus` dùng chung cho TRN-04/TRN-05; `docs/api-contract.md`
+  §1.4. Test mới `apps/server/test/trn-01.test.ts` (5 test); root
+  `npm test` 64/64; lint/typecheck pass.
+- QA: (chờ QA issue #35) live check dev trên Postgres 16 trống
+  `pokerclub_trn01`: `prisma migrate deploy` sạch, re-deploy idempotent;
+  create defaults → 201 đúng default, create full config → 201,
+  maxPlayers 21 / chips 0 / bigBlind < smallBlind → 400, player create
+  403, anon 401, list player → 2/total 2, get 200/404, PATCH 200 +
+  invalid 400 + player 403, PATCH sau khi status → REGISTRATION (đổi
+  trực tiếp trong DB) → 409; 2 row `Tournament` đúng trong DB.
 
 ### TRN-02 — [Muse] Tournament registration (once per user)
 - Scope: `POST /api/tournaments/:id/register`, capacity check (20 max),
