@@ -501,8 +501,8 @@ created after each dev task lands, per the repo workflow.
   cập nhật (betting đã implemented).
 
 ### ENG-02 — [Muse] Pot manager: main pot, side pots, split pots
-- Status: **dev-done** (dev commit `9b54b4b`, 2026-12-05 13:29 +07) —
-  Issue GitHub #14 (dev, đang mở); QA issue sẽ tạo sau khi comment + đóng #14.
+- Status: **qa-passed** (dev commit `9b54b4b`, QA 2026-12-05 13:36 +07) —
+  Issue GitHub #14 (dev, đã đóng); QA issue #41 đã comment kết quả + đóng.
 - Scope: pot accumulation, side pots for uneven all-ins, split-pot
   distribution on tied hands.
 - Acceptance: all-in scenarios from PRD §13.2 produce exact chip totals;
