@@ -90,13 +90,15 @@ created after each dev task lands, per the repo workflow.
   `blind_levels`, `audit_logs`.
 - Acceptance: migration applies; results table prevents recording the
   same tournament result twice (unique `(tournament_id, user_id)`).
-- Status: dev-done — dev commit `8c383b4`; migration
+- Status: qa-passed — dev commit `8c383b4`; QA issue #31 đã comment
+  kết quả + đóng (2026-12-05); migration
   `20261205102911_db03_results_points_chat_audit` (5 bảng + uniques +
   FK, gồm `BlindLevel.tournamentId` và `ChatMessage.tableId` nối về
   bảng cha), `npm test` 41/41 (6 test DB-03 mới), lint/typecheck/
   `db:validate` pass, deploy sạch trên Postgres 16 trống
   (DB-01+DB-02+DB-03, re-deploy idempotent); duplicate result /
-  UserPoints / blind level → 23505, FK lạ → 23503; issue GitHub #4.
+  UserPoints / blind level → 23505, FK lạ → 23503, chat `tableId` NULL
+  được phép; CI `47473982883` success; issue GitHub #4.
 
 ## AUTH — Authentication & users (Week 1)
 
