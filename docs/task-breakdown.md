@@ -960,8 +960,7 @@ created after each dev task lands, per the repo workflow.
 ## LB — Leaderboard (Week 5)
 
 ### LB-01 — [Muse] Tournament completion: champion + fixed points
-- Status: **dev-done** (dev commit `40499ac`, 2026-12-05 18:39 +07) —
-  Issue GitHub #23 (dev, đã đóng); QA issue #50 (đã tạo — đang chờ QA).
+- Status: **qa-passed** (2026-12-05, QA issue #50 đã đóng; dev commit `40499ac` + QA fix `1c657e1`) — Issue GitHub #23 (dev, đã đóng); QA issue #50 (đã đóng).
 - Scope: on last player standing, close tournament, record results once,
   award points via `pointsForRank`, tie-break by later elimination.
 - Acceptance: points match the PRD table; re-running completion changes
