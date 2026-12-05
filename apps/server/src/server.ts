@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { balanceTables } from '@company-poker-club/poker-engine';
 import type { AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
+import { computeBlindClock, toPublicBlindClock } from './blind-clock.ts';
 import {
   toPublicRegistration,
   type RegistrationStore,
@@ -902,6 +903,246 @@ export function createAppServer(config: AppConfig): Server {
           enriched.push({ ...publicTable, seats });
         }
         sendJson(res, 200, { tables: enriched, total: enriched.length });
+        return;
+      }
+
+      // POST /api/admin/tournaments/:id/begin — TRN-05: an admin begins
+      // play. Only a STARTING tournament (tables already assigned by
+      // TRN-04) can begin: the status moves to IN_PROGRESS and the
+      // blind clock is anchored at the server time of this call
+      // (`blindClockStartedAt`), so blind levels advance from level 1
+      // from here on. Beginning from any other status → 409
+      // `tournament_not_beginable`. Written to `audit_logs` (action
+      // `tournament.begin`). 200 with the tournament.
+      const tournamentBeginMatch =
+        req.method === 'POST' ? /^\/api\/admin\/tournaments\/([^/]+)\/begin$/.exec(url.pathname) : null;
+      if (tournamentBeginMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentBeginMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (tournament.status !== 'STARTING') {
+          sendJson(res, 409, {
+            error: 'tournament_not_beginable',
+            message: `A tournament in status ${tournament.status} cannot begin play`,
+          });
+          return;
+        }
+        const previousStatus = tournament.status;
+        const now = new Date();
+        await tournaments.updateBlindClock(tournament.id, {
+          blindClockStartedAt: now,
+          pausedAt: null,
+          pausedDurationMs: 0,
+        });
+        const begun = await tournaments.updateStatus(tournament.id, 'IN_PROGRESS');
+        if (!begun) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'tournament.begin',
+          entity: 'Tournament',
+          entityId: tournament.id,
+          detail: {
+            previousStatus,
+            newStatus: 'IN_PROGRESS',
+            blindClockStartedAt: now.toISOString(),
+          },
+        });
+        sendJson(res, 200, toPublicTournament(begun));
+        return;
+      }
+
+      // POST /api/admin/tournaments/:id/pause — TRN-05: an admin pauses
+      // play. Only IN_PROGRESS → PAUSED; the pause instant is stored
+      // (`pausedAt`) so the blind clock freezes from here — elapsed
+      // play time stops growing until `resume`. Any other status → 409
+      // `tournament_not_pausable`. Written to `audit_logs` (action
+      // `tournament.pause`). 200 with the tournament.
+      const tournamentPauseMatch =
+        req.method === 'POST' ? /^\/api\/admin\/tournaments\/([^/]+)\/pause$/.exec(url.pathname) : null;
+      if (tournamentPauseMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentPauseMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (tournament.status !== 'IN_PROGRESS') {
+          sendJson(res, 409, {
+            error: 'tournament_not_pausable',
+            message: `A tournament in status ${tournament.status} cannot be paused`,
+          });
+          return;
+        }
+        const previousStatus = tournament.status;
+        const now = new Date();
+        await tournaments.updateBlindClock(tournament.id, { pausedAt: now });
+        const paused = await tournaments.updateStatus(tournament.id, 'PAUSED');
+        if (!paused) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'tournament.pause',
+          entity: 'Tournament',
+          entityId: tournament.id,
+          detail: { previousStatus, newStatus: 'PAUSED', pausedAt: now.toISOString() },
+        });
+        sendJson(res, 200, toPublicTournament(paused));
+        return;
+      }
+
+      // POST /api/admin/tournaments/:id/resume — TRN-05: an admin
+      // resumes a paused tournament. Only PAUSED → IN_PROGRESS: the
+      // finished pause (`now - pausedAt`) is added to
+      // `pausedDurationMs` and `pausedAt` is cleared, so the blind
+      // clock continues exactly where it froze. Any other status →
+      // 409 `tournament_not_resumable`. Written to `audit_logs`
+      // (action `tournament.resume`, detail carries the finished
+      // `pausedMs`). 200 with the tournament.
+      const tournamentResumeMatch =
+        req.method === 'POST' ? /^\/api\/admin\/tournaments\/([^/]+)\/resume$/.exec(url.pathname) : null;
+      if (tournamentResumeMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentResumeMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (tournament.status !== 'PAUSED' || !tournament.pausedAt) {
+          sendJson(res, 409, {
+            error: 'tournament_not_resumable',
+            message: `A tournament in status ${tournament.status} cannot be resumed`,
+          });
+          return;
+        }
+        const previousStatus = tournament.status;
+        const now = new Date();
+        const pausedMs = now.getTime() - tournament.pausedAt.getTime();
+        await tournaments.updateBlindClock(tournament.id, {
+          pausedAt: null,
+          pausedDurationMs: tournament.pausedDurationMs + pausedMs,
+        });
+        const resumed = await tournaments.updateStatus(tournament.id, 'IN_PROGRESS');
+        if (!resumed) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'tournament.resume',
+          entity: 'Tournament',
+          entityId: tournament.id,
+          detail: { previousStatus, newStatus: 'IN_PROGRESS', pausedMs },
+        });
+        sendJson(res, 200, toPublicTournament(resumed));
+        return;
+      }
+
+      // POST /api/admin/tournaments/:id/cancel — TRN-05: an admin
+      // cancels a tournament. Allowed from DRAFT, REGISTRATION,
+      // CHECK_IN, STARTING, IN_PROGRESS and PAUSED — i.e. any time
+      // before the tournament completes — but not from COMPLETED or
+      // CANCELLED → 409 `tournament_not_cancellable`. Written to
+      // `audit_logs` (action `tournament.cancel`, detail carries the
+      // `previousStatus`). 200 with the tournament.
+      const tournamentCancelAdminMatch =
+        req.method === 'POST' ? /^\/api\/admin\/tournaments\/([^/]+)\/cancel$/.exec(url.pathname) : null;
+      if (tournamentCancelAdminMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentCancelAdminMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (tournament.status === 'COMPLETED' || tournament.status === 'CANCELLED') {
+          sendJson(res, 409, {
+            error: 'tournament_not_cancellable',
+            message: `A tournament in status ${tournament.status} cannot be cancelled`,
+          });
+          return;
+        }
+        const previousStatus = tournament.status;
+        const cancelled = await tournaments.updateStatus(tournament.id, 'CANCELLED');
+        if (!cancelled) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'tournament.cancel',
+          entity: 'Tournament',
+          entityId: tournament.id,
+          detail: { previousStatus, newStatus: 'CANCELLED' },
+        });
+        sendJson(res, 200, toPublicTournament(cancelled));
+        return;
+      }
+
+      // GET /api/tournaments/:id/clock — TRN-05: the server-side blind
+      // clock for one tournament. The level is derived from the server
+      // time at the call (`serverTime`), never from a client clock:
+      // `elapsedMs` counts play time only (pauses excluded), `level`
+      // follows `blindLevelAt` with the tournament's `blindInterval`,
+      // and `levelRemainingMs` / `levelEndsAt` describe the current
+      // level. Before `begin` the clock is not started (`started:
+      // false`, level 1). Any authenticated user; unknown id → 404.
+      const tournamentClockMatch =
+        req.method === 'GET' ? /^\/api\/tournaments\/([^/]+)\/clock$/.exec(url.pathname) : null;
+      if (tournamentClockMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentClockMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        const now = new Date();
+        sendJson(res, 200, {
+          tournament: toPublicTournament(tournament),
+          clock: toPublicBlindClock(computeBlindClock(tournament, now), now),
+        });
         return;
       }
 

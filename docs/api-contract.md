@@ -1,14 +1,15 @@
 # Backend API Contract
 
 Source: PRD §9 (Realtime WebSocket Design) and §11 (API Specification).
-Status: **specification only, except §1.1–§1.7** — the server skeleton
+Status: **specification only, except §1.1–§1.8** — the server skeleton
 (`apps/server`) serves `GET /health` plus the AUTH-01 endpoints
 (`POST /api/auth/login`, `GET /api/users/me`), the AUTH-02 endpoints
 (`PATCH /api/users/me`, `GET /api/users/:id`), the AUTH-03 admin
 endpoints (`GET /api/admin/users`, `PATCH /api/admin/users/:id/status`),
 the TRN-01 tournament endpoints, the TRN-02 registration endpoints,
-the TRN-03 check-in / waiting-room endpoints and the TRN-04 start /
-tables endpoints.
+the TRN-03 check-in / waiting-room endpoints, the TRN-04 start /
+tables endpoints and the TRN-05 blind-clock / pause / resume / cancel
+endpoints.
 Each remaining endpoint/event below is a small issue in
 `docs/task-breakdown.md` (API-* / WS-*).
 
@@ -36,8 +37,11 @@ Admin endpoints require the Admin role.
 | GET | `/api/users/:id/statistics` | Player statistics |
 | GET | `/api/tables/:id/history` | Table hand history |
 | POST | `/api/admin/tournaments/:id/start` | Start (Admin) |
+| POST | `/api/admin/tournaments/:id/begin` | Begin play, anchor blind clock (Admin) |
 | POST | `/api/admin/tournaments/:id/pause` | Pause (Admin) |
 | POST | `/api/admin/tournaments/:id/resume` | Resume (Admin) |
+| POST | `/api/admin/tournaments/:id/cancel` | Cancel (Admin) |
+| GET | `/api/tournaments/:id/clock` | Server-side blind clock |
 
 Error shape (all endpoints):
 
@@ -281,6 +285,68 @@ Bearer <token>`. Any authenticated user. 200
 `{ \"tables\": [ <table> ... ], \"total\": <n> }` (same table shape as
 above, by table number; empty before the tournament starts). Unknown
 id → 404; missing/invalid token → 401.
+
+### 1.8 Blind clock + pause/resume/cancel — implemented (TRN-05)
+
+The blind clock is server-side (PRD §Module 02): the level is derived
+from the server time at the call, never from a client clock.
+
+**`POST /api/admin/tournaments/:id/begin`** — header `Authorization:
+Bearer <token>` of an ADMIN user. Only a `STARTING` tournament
+(tables already assigned by TRN-04) can begin play: the status moves
+to `IN_PROGRESS` and the blind clock is anchored at the server time of
+this call (`Tournament.blindClockStartedAt`, `pausedAt` cleared,
+`pausedDurationMs` reset to 0). Beginning from any other status → 409
+`{ "error": "tournament_not_beginable" }`. Written to `audit_logs`
+(`action` `tournament.begin`, `entity` `Tournament`, `detail`
+`{ "previousStatus": "STARTING", "newStatus": "IN_PROGRESS",
+"blindClockStartedAt" }`). 200 with the tournament (which now carries
+`blindClockStartedAt`, `pausedAt`, `pausedDurationMs`). Non-admin →
+403 `{ "error": "forbidden" }`; unknown id → 404; missing/invalid
+token → 401. No web UI yet: the admin begins from this endpoint; a
+Begin button on the waiting-room page is a follow-up for WS-04 /
+ADMIN-01.
+
+**`POST /api/admin/tournaments/:id/pause`** — admin only. Only
+`IN_PROGRESS` → `PAUSED`: the pause instant is stored
+(`Tournament.pausedAt`) so the blind clock freezes — elapsed play
+time stops growing until `resume`. Any other status → 409
+`{ "error": "tournament_not_pausable" }`. Written to `audit_logs`
+(`action` `tournament.pause`, `detail` `{ "previousStatus":
+"IN_PROGRESS", "newStatus": "PAUSED", "pausedAt" }`). 200 with the
+tournament.
+
+**`POST /api/admin/tournaments/:id/resume`** — admin only. Only
+`PAUSED` → `IN_PROGRESS`: the finished pause (`now - pausedAt`) is
+added to `Tournament.pausedDurationMs` and `pausedAt` is cleared, so
+the blind clock continues exactly where it froze. Any other status →
+409 `{ "error": "tournament_not_resumable" }`. Written to `audit_logs`
+(`action` `tournament.resume`, `detail` `{ "previousStatus":
+"PAUSED", "newStatus": "IN_PROGRESS", "pausedMs" }`). 200 with the
+tournament.
+
+**`POST /api/admin/tournaments/:id/cancel`** — admin only. Allowed
+from `DRAFT`, `REGISTRATION`, `CHECK_IN`, `STARTING`, `IN_PROGRESS`
+and `PAUSED` — any time before the tournament completes — but not
+from `COMPLETED` or `CANCELLED` → 409
+`{ "error": "tournament_not_cancellable" }`. Written to `audit_logs`
+(`action` `tournament.cancel`, `detail` `{ "previousStatus",
+"newStatus": "CANCELLED" }`). 200 with the tournament.
+
+**`GET /api/tournaments/:id/clock`** — header `Authorization:
+Bearer <token>`. Any authenticated user. 200
+`{ "tournament": <tournament>, "clock": { "started": <bool>,
+"paused": <bool>, "elapsedMs": <ms of play time, pauses excluded>,
+"level": <n>, "smallBlind": <n>, "bigBlind": <n>, "levelEndsAt":
+<ISO string | null>, "levelRemainingMs": <ms | null>,
+"serverTime": <ISO string> } }`. The level follows `blindLevelAt`
+with the tournament's `blindInterval` as the per-level duration
+(default 10 minutes, PRD blind structure, capped at level 8);
+`levelEndsAt` is the wall-clock end of the current level while
+running and `null` while paused (the end is frozen — use the frozen
+`levelRemainingMs` instead), not started, or on the last level.
+Before `begin` the clock reports `started: false`, level 1,
+`elapsedMs: 0`. Unknown id → 404; missing/invalid token → 401.
 
 ## 2. WebSocket events (Socket.IO)
 

@@ -16,6 +16,7 @@ import type {
 } from './tables.ts';
 import { pickDealerSeatNumber } from './tables.ts';
 import type {
+  BlindClockPatch,
   TournamentCreateInput,
   TournamentPatch,
   TournamentRecord,
@@ -204,6 +205,26 @@ export class PrismaTournamentStore implements TournamentStore {
   async updateStatus(id: string, status: TournamentStatus): Promise<TournamentRecord | null> {
     try {
       const row = await this.db.tournament.update({ where: { id }, data: { status } });
+      return toTournamentRecord(row);
+    } catch {
+      return null;
+    }
+  }
+
+  async updateBlindClock(id: string, patch: BlindClockPatch): Promise<TournamentRecord | null> {
+    try {
+      const row = await this.db.tournament.update({
+        where: { id },
+        data: {
+          ...(patch.blindClockStartedAt !== undefined
+            ? { blindClockStartedAt: patch.blindClockStartedAt }
+            : {}),
+          ...(patch.pausedAt !== undefined ? { pausedAt: patch.pausedAt } : {}),
+          ...(patch.pausedDurationMs !== undefined
+            ? { pausedDurationMs: patch.pausedDurationMs }
+            : {}),
+        },
+      });
       return toTournamentRecord(row);
     } catch {
       return null;
@@ -468,6 +489,9 @@ type TournamentRow = {
   bigBlind: number;
   blindInterval: number;
   startsAt: Date | null;
+  blindClockStartedAt: Date | null;
+  pausedAt: Date | null;
+  pausedDurationMs: number;
   createdById: string;
   createdAt: Date;
 };
@@ -484,6 +508,9 @@ function toTournamentRecord(row: TournamentRow): TournamentRecord {
     bigBlind: row.bigBlind,
     blindInterval: row.blindInterval,
     startsAt: row.startsAt,
+    blindClockStartedAt: row.blindClockStartedAt,
+    pausedAt: row.pausedAt,
+    pausedDurationMs: row.pausedDurationMs,
     createdById: row.createdById,
     createdAt: row.createdAt,
   };

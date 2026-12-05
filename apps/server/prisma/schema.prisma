@@ -98,6 +98,14 @@ model Tournament {
   bigBlind       Int              @default(100)
   blindInterval  Int              @default(10) // minutes
   startsAt       DateTime?
+  // TRN-05 — server-side blind clock: anchored when the tournament
+  // enters IN_PROGRESS (`begin`), frozen while PAUSED. `pausedAt` is
+  // set only while paused; `pausedDurationMs` accumulates finished
+  // pauses so elapsed play time = now - blindClockStartedAt -
+  // pausedDurationMs - (pausedAt ? now - pausedAt : 0).
+  blindClockStartedAt DateTime?
+  pausedAt            DateTime?
+  pausedDurationMs    Int              @default(0) // milliseconds
   createdById    String
   createdBy      User             @relation("CreatedBy", fields: [createdById], references: [id])
   createdAt      DateTime         @default(now())

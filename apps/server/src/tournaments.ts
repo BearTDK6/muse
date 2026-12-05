@@ -36,12 +36,18 @@ export interface PublicTournament {
   bigBlind: number;
   blindInterval: number;
   startsAt: string | null;
+  /** TRN-05 — blind-clock anchor (null until `begin`), pause state. */
+  blindClockStartedAt: string | null;
+  pausedAt: string | null;
+  pausedDurationMs: number;
   createdById: string;
   createdAt: string;
 }
 
-export interface TournamentRecord extends Omit<PublicTournament, 'startsAt' | 'createdAt'> {
+export interface TournamentRecord extends Omit<PublicTournament, 'startsAt' | 'createdAt' | 'blindClockStartedAt' | 'pausedAt'> {
   startsAt: Date | null;
+  blindClockStartedAt: Date | null;
+  pausedAt: Date | null;
   createdAt: Date;
 }
 
@@ -49,6 +55,8 @@ export function toPublicTournament(t: TournamentRecord): PublicTournament {
   return {
     ...t,
     startsAt: t.startsAt ? t.startsAt.toISOString() : null,
+    blindClockStartedAt: t.blindClockStartedAt ? t.blindClockStartedAt.toISOString() : null,
+    pausedAt: t.pausedAt ? t.pausedAt.toISOString() : null,
     createdAt: t.createdAt.toISOString(),
   };
 }
@@ -89,6 +97,24 @@ export interface TournamentStore {
   update(id: string, patch: TournamentPatch): Promise<TournamentRecord | null>;
   /** TRN-04/TRN-05 will drive status transitions through this. */
   updateStatus(id: string, status: TournamentStatus): Promise<TournamentRecord | null>;
+  /**
+   * TRN-05 — blind-clock fields. Only the keys present in `patch` move:
+   * `begin` sets `blindClockStartedAt` + clears the pause fields,
+   * `pause` sets `pausedAt`, `resume` clears `pausedAt` and adds the
+   * finished pause to `pausedDurationMs`.
+   */
+  updateBlindClock(id: string, patch: BlindClockPatch): Promise<TournamentRecord | null>;
+}
+
+/**
+ * TRN-05 — patch for the blind-clock columns. `undefined` means "leave
+ * unchanged", `null` clears a timestamp (`blindClockStartedAt`,
+ * `pausedAt`).
+ */
+export interface BlindClockPatch {
+  blindClockStartedAt?: Date | null;
+  pausedAt?: Date | null;
+  pausedDurationMs?: number;
 }
 
 export const DEFAULT_MAX_PLAYERS = 20;
@@ -321,6 +347,9 @@ export class InMemoryTournamentStore implements TournamentStore {
       bigBlind: input.bigBlind,
       blindInterval: input.blindInterval,
       startsAt: input.startsAt,
+      blindClockStartedAt: null,
+      pausedAt: null,
+      pausedDurationMs: 0,
       createdById: input.createdById,
       createdAt: new Date(),
     };
@@ -354,6 +383,15 @@ export class InMemoryTournamentStore implements TournamentStore {
     const record = this.byId.get(id);
     if (!record) return null;
     record.status = status;
+    return record;
+  }
+
+  async updateBlindClock(id: string, patch: BlindClockPatch): Promise<TournamentRecord | null> {
+    const record = this.byId.get(id);
+    if (!record) return null;
+    if (patch.blindClockStartedAt !== undefined) record.blindClockStartedAt = patch.blindClockStartedAt;
+    if (patch.pausedAt !== undefined) record.pausedAt = patch.pausedAt;
+    if (patch.pausedDurationMs !== undefined) record.pausedDurationMs = patch.pausedDurationMs;
     return record;
   }
 }

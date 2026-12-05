@@ -30,6 +30,16 @@ test('blindLevelAt follows the 10-minute clock and caps at level 8', () => {
   assert.equal(blindLevelAt(500).level, 8);
 });
 
+test('blindLevelAt honours a custom level duration (tournament blindInterval)', () => {
+  assert.equal(blindLevelAt(4, 5).level, 1);
+  assert.equal(blindLevelAt(5, 5).level, 2);
+  assert.equal(blindLevelAt(14, 5).level, 3);
+  assert.equal(blindLevelAt(39, 5).level, 8);
+  assert.equal(blindLevelAt(500, 5).level, 8);
+  assert.equal(blindLevelAt(0, 1).level, 1);
+  assert.equal(blindLevelAt(7, 1).level, 8);
+});
+
 test('pointsForRank follows the PRD fixed-points table', () => {
   assert.equal(pointsForRank(1), 100);
   assert.equal(pointsForRank(2), 80);
