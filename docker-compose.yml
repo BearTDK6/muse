@@ -11,6 +11,12 @@ services:
       - "3001:3001"
     environment:
       PORT: 3001
+      # Local-dev-only placeholder so `docker compose up` works out of the
+      # box (the image bakes NODE_ENV=production, and production refuses to
+      # start without JWT_SECRET — issue #59). NOT a production secret:
+      # production must override it from the secret manager, see
+      # docs/deployment.md.
+      JWT_SECRET: dev-only-compose-secret-change-me
       DATABASE_URL: postgres://poker:poker@db:5432/pokerclub
       REDIS_URL: redis://redis:6379
     depends_on:

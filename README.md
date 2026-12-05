@@ -49,6 +49,15 @@ smoke test against `/health`. To make a failing test actually block a
 merge, enable branch protection on `main` requiring the `test` and
 `docker` status checks (repo Settings → Branches; needs admin).
 
+## Production deployment
+
+The server only listens plain HTTP — production must run it behind TLS
+termination (reverse proxy / load balancer), with a real `JWT_SECRET`
+from the host's secret manager. See [`docs/deployment.md`](docs/deployment.md)
+for the required environment and the pre-public checklist. In production
+(`NODE_ENV=production`) the server refuses to start without a real
+`JWT_SECRET` instead of silently using the public dev default.
+
 ## Layout
 
 ```text
@@ -62,6 +71,7 @@ docs/
   prd.md               Full product spec (from issue #1)
   poker-engine-spec.md Engine spec + fairness invariants
   api-contract.md      REST + WebSocket contract
+  deployment.md        Production deployment: TLS, env, pre-public checklist
   task-breakdown.md    Small-issue breakdown for all remaining work
 ```
 

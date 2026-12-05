@@ -1,3 +1,4 @@
+import { DEV_JWT_SECRET, resolveJwtSecret } from './config.ts';
 import { parseAllowedEmails } from './auth.ts';
 import { resolveAllowedOrigins } from './cors.ts';
 import { InMemoryAuditLogStore } from './audit.ts';
@@ -28,9 +29,21 @@ import { InMemoryUserStore } from './users.ts';
 
 const PORT = Number(process.env.PORT ?? 3001);
 
-const jwtSecret = process.env.JWT_SECRET ?? 'dev-only-secret-change-me';
-if (!process.env.JWT_SECRET) {
+// Fail-fast (issue #59): in production (`NODE_ENV=production`) the
+// server refuses to start without a real `JWT_SECRET` — a missing secret
+// used to silently fall back to a public dev default. In dev the default
+// keeps the local stack zero-config; the warning below says so.
+let jwtSecret: string;
+try {
+  jwtSecret = resolveJwtSecret(process.env);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
+if (jwtSecret === DEV_JWT_SECRET) {
   console.warn('[auth] JWT_SECRET is not set — using an insecure dev default. Set JWT_SECRET in production.');
+} else if (process.env.NODE_ENV === 'production') {
+  console.log('[auth] NODE_ENV=production — JWT_SECRET is set.');
 }
 
 const allowedEmails = parseAllowedEmails(process.env.AUTH_ALLOWED_EMAILS);

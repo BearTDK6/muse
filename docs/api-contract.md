@@ -53,6 +53,9 @@ Error shape (all endpoints):
 ### 1.1 Auth — implemented (AUTH-01)
 
 JWT is HS256, signed with `JWT_SECRET` (node:crypto, no extra dependency).
+In production (`NODE_ENV=production`) the server refuses to start without
+a real `JWT_SECRET` — a missing, blank, or dev-default secret is a startup
+error, not a warning (issue #59; see `docs/deployment.md`).
 Payload: `{ "sub": "<user id>", "email": "...", "role": "PLAYER|ADMIN", "iat": ..., "exp": ... }`.
 Lifetime: `JWT_EXPIRES_IN_SECONDS` (default 86400 = 24h). The whitelist is
 `AUTH_ALLOWED_EMAILS` (comma-separated, case-insensitive).
