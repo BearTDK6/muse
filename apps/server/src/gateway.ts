@@ -595,6 +595,11 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     // best rank among this hand's eliminations. For an eliminated
     // player `contributed` is exactly their starting stack (they put
     // everything in and won nothing back), so it is the tie-break.
+    // The user-id tie-break MUST match buildTournamentStandings: on a
+    // full tie (same hand, same chips) the smaller user id sorts
+    // earlier there, i.e. takes the worse rank — so here the larger
+    // user id must come first (best rank). Sorting user id ascending
+    // here would announce ranks the final standings then contradict.
     const eliminatedThisHand = completedHand.eliminatedPlayerIds
       .map((userId) => {
         const player = completedHand.players.find((p) => p.id === userId);
@@ -604,7 +609,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         if (a.chipsAtHandStart !== b.chipsAtHandStart) {
           return b.chipsAtHandStart - a.chipsAtHandStart;
         }
-        return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
+        return a.userId > b.userId ? -1 : a.userId < b.userId ? 1 : 0;
       });
     const serverTime = new Date().toISOString();
     eliminatedThisHand.forEach((elim, index) => {

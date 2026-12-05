@@ -95,7 +95,7 @@ async function postOk(base: string, token: string, path: string, body?: unknown)
 /**
  * A started 3-player tournament with 200-chip stacks and 50/100
  * blinds — short enough that a check/call-only table plays down to one
- * player in a hand or two, so the whole completion path runs.
+ * player within a few hands, so the whole completion path runs.
  */
 async function startTable(base: string) {
   const admin = await loginOk(base, 'admin@company.com');
@@ -336,10 +336,13 @@ test('LB-01: playing a table down closes the tournament with PRD points', async 
     adminListener.on('leaderboard:updated', (data: unknown) => leaderboardUpdates.push(data as Record<string, unknown>));
 
     const admin = sockets.get('admin')!;
-    // Play hands until the tournament closes (a hand or two at these
-    // stacks). The bot only checks/calls, so every hand runs to a
-    // showdown and the winner takes the pot.
-    const deadline = Date.now() + 60000;
+    // Play hands until the tournament closes. The bot only checks/calls,
+    // so every hand runs to a showdown and the winner takes the pot.
+    // How many hands that takes varies with the cards (check/call-only
+    // play is a random walk), so the bound is generous — 40 hands is
+    // far above the usual handful, and the 120 s deadline bounds the
+    // wall-clock time instead.
+    const deadline = Date.now() + 120000;
     let handNumber = 0;
     while (completedTournaments.length === 0 && Date.now() < deadline) {
       const startAck = await emitAck(admin, 'game:start_hand', { tableId: ctx.tableId });
@@ -373,7 +376,7 @@ test('LB-01: playing a table down closes the tournament with PRD points', async 
       }
       const finalView = [...views].reverse().find((v) => v.handNumber === handNumber);
       assert.equal(finalView?.phase, 'hand-completed', `hand ${handNumber} completes`);
-      assert.ok(handNumber <= 10, 'tournament closes within 10 hands at 200-chip stacks');
+      assert.ok(handNumber <= 40, 'tournament closes within 40 hands at 200-chip stacks');
     }
     assert.equal(completedTournaments.length, 1, 'exactly one tournament:completed');
     const done = completedTournaments[0]!;
@@ -406,6 +409,17 @@ test('LB-01: playing a table down closes the tournament with PRD points', async 
       eliminated.map((e) => e['pointsEarned']).sort((a, b) => (b as number) - (a as number)),
       [80, 65],
     );
+    // Each elimination event must announce the rank + points that
+    // player actually ends up with in the final standings — the
+    // event-time tie-break (same hand, same chips at hand start) has
+    // to match buildTournamentStandings, or the room hears a rank the
+    // player does not get.
+    for (const e of eliminated) {
+      const row = resultsPayload.find((r) => r.userId === e['userId']);
+      assert.ok(row, `eliminated ${e['userId']} is in the final results`);
+      assert.equal(e['finalRank'], row!.finalRank, `elimination rank for ${e['userId']}`);
+      assert.equal(e['pointsEarned'], row!.pointsEarned, `elimination points for ${e['userId']}`);
+    }
 
     // Seats in the store carry the final chips; the eliminated seats
     // are inactive.
