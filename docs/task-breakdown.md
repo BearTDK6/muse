@@ -774,8 +774,8 @@ created after each dev task lands, per the repo workflow.
   inject timing.
 
 ### WS-04 — [Muse] Poker table UI (game room)
-- Status: **dev-done** (dev commit `2a85437`, 2026-12-05 16:44 +07) —
-  Issue GitHub #20 (dev); QA issue TBD.
+- Status: **qa-passed** (dev commit `2a85437`, QA 2026-12-05 17:14 +07, issue QA #47 đã comment + đóng) —
+  Issue GitHub #20 (dev, đã đóng); QA issue #47 (đã đóng).
 - Scope: table, seats, hole/community cards, pot, blinds, dealer button,
   action panel (Fold/Check/Call/Raise), 20s timer — PRD §5.3 Screen 4.
 - Acceptance: a player can complete a hand from the UI; timer and pot are
