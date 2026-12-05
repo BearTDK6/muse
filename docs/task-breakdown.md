@@ -1352,7 +1352,9 @@ created after each dev task lands, per the repo workflow.
   hardening TLS/JWT_SECRET (#59).
 - **#58 DEV-DONE (2026-12-06 00:17 +07):** dev commit `e1e381a` + docs
   `199ff4c` đã push lên `main` (xác nhận `git ls-remote`); issue dev
-  #58 đã comment + đóng; issue QA #60 đã tạo — đang chờ QA.
+  #58 đã comment + đóng; issue QA #60 đã tạo — **QA ĐẠT 2026-12-06
+  00:35 +07** (xem dưới; breakdown qa-passed commit này). Không phát
+  hiện lỗi; không sửa code production.
   Branch `muse/cors-allowlist-58` (đã merge `--ff-only` vào `main`,
   đã xóa). Nội dung: `apps/server/src/cors.ts` mới (pure):
   `normalizeOrigin` (chỉ bare http(s) origin — lowercase scheme/host,
@@ -1390,3 +1392,47 @@ created after each dev task lands, per the repo workflow.
   chối — CORS là lớp thứ hai, JWT vẫn là biên auth). Chưa kiểm bằng
   trình duyệt thật (không có Chromium/Playwright trên VM) — QA kiểm
   render UI nếu cần.
+  **QA #60 ĐẠT (2026-12-06 00:35 +07):** issue QA #60 đã comment kết
+  quả + đóng. QA chạy trong clone đã được phép `/home/hatch/qa-db-02`
+  (pull `main` lên `a060ca4`), KHÔNG tạo clone mới. Kết quả QA:
+  `npm ci` pass; lint exit 0 (2 warning `@next/next/no-img-element`
+  đã biết); typecheck exit 0; `db:validate` valid; `npm test`
+  311/311; script QA độc lập `hidden_files/qa-qa60-verify.ts` 72/72
+  check pass × 3 lần (dữ liệu khác dev test: allowlist
+  `https://play.pokerclub.example` + `http://127.0.0.1:3000`, user
+  mia PLAYER + omar ADMIN, env lẫn junk `ftp://x`/`bogus`/`ws://` +
+  duplicate + uppercase + trailing slash; WS: player + origin
+  allowlist connect, uppercase+slash connect, evil/subdomain
+  spoof/suffix spoof/`:8443`/`null`/`localhost:3000`-không-trong-list
+  đều `connect_error`, origin allowlist + không token/token sai secret
+  vẫn `connect_error`, không Origin connect; default allowlist:
+  `http://127.0.0.1:3000` connect + origin lạ bị từ chối; REST: ACAO
+  echo lowercase đã normalize + credentials + `Vary: Origin` chỉ cho
+  origin allowlist, 401 vẫn mang ACAO cho origin allowlist, preflight
+  trên `/api/auth/login` 204 + methods gồm PATCH/DELETE + headers gồm
+  Authorization + max-age 86400, origin lạ 204 không ACAO, preflight
+  không Origin 204 không ACAO; normalize: `:443` mặc định bị strip,
+  `:8443` giữ nguyên, `null`/`ws:`/`wss:` bị từ chối; grep source:
+  không còn `origin: true` trong code gateway); live QA trên server
+  thật + Postgres 16 trống `pokerclub_qa_qa60` (script
+  `hidden_files/live-qa-qa60.sh` + `live-qa-qa60.mjs`, secret random
+  tạo mới cho lần chạy): 32/32 check shell + 10/10 check driver pass
+  (migrate deploy sạch 5 migration, idempotent; log khởi động in đúng
+  allowlist đã resolve từ env lẫn junk; REST ACAO/preflight live đúng;
+  WS live: evil/`localhost:3000` bị từ chối, không token/token rác bị
+  từ chối, join_table trả `game:state` không có key `deck`; server thứ
+  hai với env chỉ toàn junk → log fallback về default dev
+  `http://localhost:3000` + `http://127.0.0.1:3000` và REST ACAO đúng
+  theo default). CI run `47547079770` trên `a060ca4`
+  completed/success, cả 2 job xanh (run trên `199ff4c` bị cancelled do
+  push `a060ca4` supersede, không phải lỗi — pattern đã biết).
+  **Bẫy:** (1) check grep `origin: true` trong gateway fail giả —
+  chuỗi đó chỉ còn trong comment mô tả hành vi cũ, code thật dùng
+  `createSocketCorsChecker`; đã sửa script QA strip comment trước khi
+  grep. (2) `signJwt` cần `sub` là user id (gateway tra
+  `users.findById(payload.sub)`), không phải email — script QA ban đầu
+  ký `sub: email`; đã sửa lấy id từ user đã tạo. (3) `createRequire`
+  từ `hidden_files/` không thấy `socket.io-client` — require bằng
+  đường dẫn tuyệt đối vào `qa-db-02/node_modules` (bẫy đã biết từ
+  QA-03). Chưa kiểm bằng trình duyệt thật (không có
+  Chromium/Playwright trên VM) — test pack chỉ, không có UI mới.
