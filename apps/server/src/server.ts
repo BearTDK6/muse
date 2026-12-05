@@ -37,6 +37,7 @@ import {
   toPublicProfile,
   toPublicUser,
   type ProfilePatch,
+  type PublicProfile,
   type UserRecord,
   type UserStatus,
   type UserStore,
@@ -763,7 +764,7 @@ export function createAppServer(config: AppConfig): Server {
         }
         const allUsers = await users.listAll();
         const onlineIds = onlineUserIds();
-        const onlineUsers: Array<Record<string, unknown>> = [];
+        const onlineUsers: PublicProfile[] = [];
         for (const id of onlineIds) {
           const user = await users.findById(id);
           if (user) onlineUsers.push(toPublicProfile(user));
