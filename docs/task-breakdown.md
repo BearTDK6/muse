@@ -645,8 +645,8 @@ created after each dev task lands, per the repo workflow.
 ## WS — Realtime gameplay (Week 4)
 
 ### WS-01 — [Muse] Socket.IO gateway: auth + rooms + game state snapshot
-- Status: **dev-done** (dev commit `3bc6d3a`, QA 2026-12-05) —
-  Issue GitHub #17 (dev, đã đóng); QA issue #TBD (đang chờ QA).
+- Status: **qa-passed** (dev commit `3bc6d3a`, QA 2026-12-05 15:14 +07, issue QA #44 đã comment + đóng) —
+  Issue GitHub #17 (dev, đã đóng); QA issue #44 (đã đóng).
 - Scope: JWT validation on connect, tournament/table rooms, `game:state`
   with private/public split (hole cards owner-only, deck never sent).
 - Acceptance: unauthenticated socket is rejected; a player receives only
