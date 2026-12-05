@@ -1163,6 +1163,28 @@ created after each dev task lands, per the repo workflow.
 - Scope: hand rankings, best-of-7, side pots, split pots, dealer/blind
   rotation, betting rounds, all-in, showdown, elimination.
 - Acceptance: every case in PRD §13.2 has a test; suite passes in CI.
+- Status: **dev-done** (dev commit `e43274e`) — new
+  `packages/poker-engine/test/qa-01.test.ts` (25 tests, 25/25 × 10 runs):
+  card order (straight chain wheel → Broadway + pair 2s < 3s < 4s);
+  full 10-category ladder + exact tiebreakers, incl. wheel straight
+  flush vs 6-high and same-ranks-different-suits tie; `bestHandFrom7`
+  (trips over two pair, 1-hole-card flush, board plays, wheel, quads,
+  straight flush, flush over straight, useless hole card ignored);
+  dealer + blind rotation clockwise across 4 hands with wrap-around
+  (SB/BB/UTG asserted per hand) + heads-up button posts BB; showdown
+  kicker decides the pot (AAK vs AAQ, rigged deck) + board-play split
+  100/100; elimination of two players in one hand (AA vs two short
+  stacks, rigged deck) + `not_enough_players` after. Side pots, split
+  pots, betting rounds and all-in were already covered by
+  `pots.test.ts` (18), `betting.test.ts` (24) and `hand.test.ts` — the
+  header of `qa-01.test.ts` maps all 11 PRD §13.2 cases to their
+  suites. No production code changed, no migration. `npm test`
+  290/290; lint 0 errors (2 warning `<img>` cũ); typecheck pass;
+  `db:validate` valid. Bẫy: 3 lỗi kỳ vọng trong test mới, không phải
+  lỗi sản phẩm — kicker trùng rank trips thành four-of-a-kind
+  (`trips(14, 12)` với trips Q), board Broadway tự thành straight
+  trong test "hole card vô dụng", chip của người thắng elimination
+  là 10200 (10000 − 100 BB + 300 pot) chứ không phải 10000.
 
 ### QA-02 — [Muse] 20-player realtime simulation test
 - Scope: scripted 20 concurrent connections, register + play across
