@@ -683,10 +683,48 @@ created after each dev task lands, per the repo workflow.
   schema, chạy lại với URL dummy thì valid.
 
 ### WS-02 — [Muse] Realtime action broadcast + idempotency
+- Status: **dev-done** (2026-12-05 15:38 +07, dev commit `6d1c7d4`) —
+  Issue GitHub #18 (dev, đang mở); QA issue chưa tạo.
 - Scope: `game:action` → validate → `game:action_updated` broadcast,
   idempotency key prevents double-processing.
 - Acceptance: replaying the same action key changes nothing; all table
   members see the update within the 200 ms target on LAN.
+- Dev notes: `apps/server/src/idempotency.ts` mới: `InMemoryIdempotencyStore`
+  (key gắn với (table, player, handNumber); chỉ ghi khi action đã apply;
+  prune key hand cũ khi hand mới, cap 10.000 key). `gateway.ts` thêm
+  `game:start_hand` (admin-only — chưa có cách nào bắt đầu hand trước
+  WS-02 — deal từ ghế active với blind của tournament, `hand_in_progress`
+  khi hand đang chạy, sau hand xong thì `completeHand`/`startNextHand` +
+  `dealHand`; broadcast `game:hand_started` public + `game:state` riêng
+  từng socket để mỗi người biết lá của mình) và `game:action` (người gửi
+  phải có ghế active — admin spectator `not_seated`; `no_hand` khi chưa có
+  hand, `hand_mismatch` khi `handId` khác handNumber; validate qua engine
+  `applyHandAction`, lỗi trả đúng mã engine và không đổi state; xong thì
+  store hand, broadcast `game:action_updated` public view cho cả room,
+  thắng sớm thêm `game:hand_completed` với winner + payouts; replay key
+  trả ack cũ + `duplicate: true`, không apply/broadcast). Serialize
+  mutation theo từng bàn (promise chain) để 2 action cùng lúc không
+  apply trên cùng state cũ. Không cần migration, không cần live DB cho
+  gateway. `docs/api-contract.md` §2/§4 cập nhật (WS-02 events, error
+  codes, payload `handId` = handNumber dạng chuỗi, optional).
+  Test mới `ws-02.test.ts` (7 test qua stack HTTP+WS thật);
+  `npm test` 194/194; lint/typecheck pass; `db:validate` valid. Live dev
+  trên server thật + Postgres 16 trống `pokerclub_ws02` (script
+  `/home/hatch/live-dev-ws02.sh` + `/home/hatch/live-ws02.mjs`): 33/33
+  check pass (start_hand admin-only, 6 lá riêng biệt, UTG call →
+  broadcast tới cả 4 socket trong 5 ms, pot 250, replay duplicate không
+  thêm broadcast, thắng sớm hand_completed 250, hand 2 start được;
+  migrate deploy sạch + idempotent; DB đúng 1 `PokerTable` + 3 `TableSeat`
+  + 1 audit `tournament.start`). Bẫy: (1) `bet` khi đã có bet thì engine
+  trả `illegal_bet` (phải raise) — test ban đầu kỳ vọng `bet_too_small`,
+  đã sửa: `bet_too_small` chỉ kiểm được ở street chưa có bet (flop).
+  (2) Assert số broadcast đồng bộ ngay sau ack là race — ack có thể về
+  trước broadcast tới socket khác; đã thêm helper `waitFor` polling.
+  (3) Listener `once` cho `game:action_updated` gắn sớm sẽ bắt update của
+  action trước — gắn listener ngay trước action cần bắt. Ghi chú: chip
+  của ghế trong `TableRecord` không cập nhật giữa các hand (hand sau lấy
+  chip từ hand state trước qua `startNextHand`, chỉ hand đầu lấy từ ghế)
+  — persist kết quả hand về seat/DB là việc của LB-01.
 
 ### WS-03 — [Muse] Disconnect / reconnect with 60s grace
 - Scope: keep seat + chips on disconnect, `game:reconnect` returns the
