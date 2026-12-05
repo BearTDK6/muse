@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isWhitelisted, parseAllowedEmails, signJwt, verifyJwt } from '../src/auth.ts';
+import { InMemoryAuditLogStore } from '../src/audit.ts';
 import { createAppServer } from '../src/server.ts';
 import { InMemoryUserStore } from '../src/users.ts';
 
@@ -62,6 +63,7 @@ async function startTestServer() {
       allowedEmails: parseAllowedEmails('alice@company.com,bob@company.com'),
     },
     users,
+    audit: new InMemoryAuditLogStore(),
   });
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const address = server.address();

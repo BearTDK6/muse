@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import {
   deriveFullName,
@@ -6,6 +7,7 @@ import {
   toPublicUser,
   type ProfilePatch,
   type UserRecord,
+  type UserStatus,
   type UserStore,
 } from './users.ts';
 
@@ -20,6 +22,8 @@ import {
 export interface AppConfig {
   auth: AuthConfig;
   users: UserStore;
+  /** AUTH-03 — admin actions (disable/enable) are written to the audit log. */
+  audit: AuditLogStore;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -28,6 +32,8 @@ const MAX_FULL_NAME_LENGTH = 100;
 const MAX_NICKNAME_LENGTH = 30;
 const MAX_DEPARTMENT_LENGTH = 100;
 const MAX_AVATAR_URL_LENGTH = 2048;
+const MAX_ADMIN_LIST_LIMIT = 100;
+const DEFAULT_ADMIN_LIST_LIMIT = 100;
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -154,7 +160,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function createAppServer(config: AppConfig): Server {
-  const { auth, users } = config;
+  const { auth, users, audit } = config;
 
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -263,6 +269,118 @@ export function createAppServer(config: AppConfig): Server {
           sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
           return;
         }
+        sendJson(res, 200, toPublicUser(updated));
+        return;
+      }
+
+      // GET /api/admin/users — AUTH-03: admin-only user list (paginated).
+      // Returns the full user shape (incl. email + status) so an admin can
+      // manage accounts; players must use GET /api/users/:id instead.
+      if (req.method === 'GET' && url.pathname === '/api/admin/users') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const limitRaw = url.searchParams.get('limit');
+        const offsetRaw = url.searchParams.get('offset');
+        const limit = limitRaw === null ? DEFAULT_ADMIN_LIST_LIMIT : Number(limitRaw);
+        const offset = offsetRaw === null ? 0 : Number(offsetRaw);
+        if (
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > MAX_ADMIN_LIST_LIMIT ||
+          !Number.isInteger(offset) ||
+          offset < 0
+        ) {
+          sendJson(res, 400, {
+            error: 'validation_error',
+            message: 'limit must be an integer between 1 and 100 and offset a non-negative integer',
+          });
+          return;
+        }
+        const all = await users.listAll();
+        const page = all.slice(offset, offset + limit);
+        sendJson(res, 200, { users: page.map(toPublicUser), total: all.length });
+        return;
+      }
+
+      // PATCH /api/admin/users/:id/status — AUTH-03: admin disable/enable.
+      // A status change is written to `audit_logs` (action `user.disable` /
+      // `user.enable`, entity `User`); a no-op (same status) returns 200
+      // without a new audit row. An admin cannot disable their own account.
+      const adminStatusMatch =
+        req.method === 'PATCH' ? /^\/api\/admin\/users\/([^/]+)\/status$/.exec(url.pathname) : null;
+      if (adminStatusMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const status = body['status'];
+        if (status !== 'ACTIVE' && status !== 'DISABLED') {
+          sendJson(res, 400, {
+            error: 'validation_error',
+            message: 'status must be ACTIVE or DISABLED',
+          });
+          return;
+        }
+        const targetId = adminStatusMatch[1]!;
+        if (targetId === caller.id && status === 'DISABLED') {
+          sendJson(res, 403, {
+            error: 'cannot_disable_self',
+            message: 'An admin cannot disable their own account',
+          });
+          return;
+        }
+        const target = await users.findById(targetId);
+        if (!target) {
+          sendJson(res, 404, { error: 'not_found', message: 'User not found' });
+          return;
+        }
+        if (target.status === status) {
+          sendJson(res, 200, toPublicUser(target));
+          return;
+        }
+        // Capture the old status first: `target` may alias the stored
+        // record (in-memory store mutates in place), so reading
+        // `target.status` after the update would give the new status.
+        const previousStatus = target.status;
+        const updated = await users.updateStatus(targetId, status as UserStatus);
+        if (!updated) {
+          sendJson(res, 404, { error: 'not_found', message: 'User not found' });
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: status === 'DISABLED' ? 'user.disable' : 'user.enable',
+          entity: 'User',
+          entityId: targetId,
+          detail: { previousStatus, newStatus: status },
+        });
         sendJson(res, 200, toPublicUser(updated));
         return;
       }

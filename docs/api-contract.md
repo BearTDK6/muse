@@ -1,12 +1,13 @@
 # Backend API Contract
 
 Source: PRD §9 (Realtime WebSocket Design) and §11 (API Specification).
-Status: **specification only, except §1.1–§1.2** — the server skeleton
+Status: **specification only, except §1.1–§1.3** — the server skeleton
 (`apps/server`) serves `GET /health` plus the AUTH-01 endpoints
-(`POST /api/auth/login`, `GET /api/users/me`) and the AUTH-02 endpoints
-(`PATCH /api/users/me`, `GET /api/users/:id`). Each remaining
-endpoint/event below is a small issue in `docs/task-breakdown.md`
-(API-* / WS-*).
+(`POST /api/auth/login`, `GET /api/users/me`), the AUTH-02 endpoints
+(`PATCH /api/users/me`, `GET /api/users/:id`) and the AUTH-03 admin
+endpoints (`GET /api/admin/users`, `PATCH /api/admin/users/:id/status`).
+Each remaining endpoint/event below is a small issue in
+`docs/task-breakdown.md` (API-* / WS-*).
 
 ## 1. REST API
 
@@ -19,6 +20,8 @@ Admin endpoints require the Admin role.
 | GET | `/api/users/me` | Current user |
 | PATCH | `/api/users/me` | Update own profile (AUTH-02) |
 | GET | `/api/users/:id` | Public profile of a player (AUTH-02) |
+| GET | `/api/admin/users` | List users, admin only (AUTH-03) |
+| PATCH | `/api/admin/users/:id/status` | Disable/enable account, admin only (AUTH-03) |
 | GET | `/api/tournaments` | List tournaments |
 | POST | `/api/tournaments` | Create tournament (Admin) |
 | GET | `/api/tournaments/:id` | Tournament detail |
@@ -78,6 +81,32 @@ Any authenticated user may read another player's public profile:
 200 `{ "id", "fullName", "nickname", "avatarUrl", "department", "role",
 "createdAt" }` (no email, no account status). Unknown id → 404
 `{ "error": "not_found" }`; missing/invalid token → 401.
+
+### 1.3 Admin user management — implemented (AUTH-03)
+
+**`GET /api/admin/users`** — header `Authorization: Bearer <token>`
+of an ADMIN user. Query `?limit=` (1–100, default 100) and `?offset=`
+(≥ 0, default 0). 200 `{ "users": [ ... ], "total": <n> }` where each
+user has the full shape of `GET /api/users/me` (incl. `email` and
+`status`), oldest first. Missing/invalid token → 401; non-admin → 403
+`{ "error": "forbidden" }`; invalid pagination → 400
+`{ "error": "validation_error" }`.
+
+**`PATCH /api/admin/users/:id/status`** — header `Authorization: Bearer
+<token>` of an ADMIN user, body `{ "status": "ACTIVE" | "DISABLED" }`.
+200 with the updated user (same shape as `GET /api/users/me`). A status
+change is written to `audit_logs` (`action` `user.disable` /
+`user.enable`, `entity` `User`, `entityId` the target user,
+`detail` `{ "previousStatus", "newStatus" }`, `actorId` the admin). A
+disabled user cannot log in: `POST /api/auth/login` returns 403
+`{ "error": "account_disabled" }` (see §1.1). Setting the current
+status again is a no-op (200, no audit row). An admin cannot disable
+their own account → 403 `{ "error": "cannot_disable_self" }`.
+Non-admin → 403 `{ "error": "forbidden" }`; unknown id → 404; invalid
+`status` → 400 `{ "error": "validation_error" }`. Note: there is no
+bootstrap-admin endpoint yet — the first admin is created directly in
+the database (`UPDATE users SET role='ADMIN' ...`); ADMIN-01 may add a
+proper flow.
 
 ## 2. WebSocket events (Socket.IO)
 

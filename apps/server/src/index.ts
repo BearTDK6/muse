@@ -1,5 +1,6 @@
 import { parseAllowedEmails } from './auth.ts';
-import { PrismaUserStore } from './db.ts';
+import { InMemoryAuditLogStore } from './audit.ts';
+import { PrismaAuditLogStore, PrismaUserStore } from './db.ts';
 import { createAppServer } from './server.ts';
 import { InMemoryUserStore } from './users.ts';
 
@@ -23,6 +24,7 @@ if (allowedEmails.size === 0) {
 }
 
 const users = process.env.DATABASE_URL ? new PrismaUserStore() : new InMemoryUserStore();
+const audit = process.env.DATABASE_URL ? new PrismaAuditLogStore() : new InMemoryAuditLogStore();
 if (!process.env.DATABASE_URL) {
   console.warn('[auth] DATABASE_URL is not set — using an in-memory user store (dev-only).');
 }
@@ -34,6 +36,7 @@ const server = createAppServer({
     allowedEmails,
   },
   users,
+  audit,
 });
 
 server.listen(PORT, () => {

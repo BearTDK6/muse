@@ -66,11 +66,13 @@ export function toPublicUser(user: UserRecord): PublicUser {
 export interface UserStore {
   findByEmail(email: string): Promise<UserRecord | null>;
   findById(id: string): Promise<UserRecord | null>;
-  create(input: { email: string; fullName: string }): Promise<UserRecord>;
+  create(input: { email: string; fullName: string; role?: UserRole }): Promise<UserRecord>;
   /** AUTH-02 — update the caller's own profile; `null` clears an optional field. */
   updateProfile(id: string, patch: ProfilePatch): Promise<UserRecord | null>;
-  /** Needed by AUTH-03 (admin disable/enable); no-op target for now. */
+  /** AUTH-03 — admin disable/enable. */
   updateStatus(id: string, status: UserStatus): Promise<UserRecord | null>;
+  /** AUTH-03 — admin user list (oldest first). */
+  listAll(): Promise<UserRecord[]>;
 }
 
 /**
@@ -97,7 +99,7 @@ export class InMemoryUserStore implements UserStore {
     return this.byId.get(id) ?? null;
   }
 
-  async create(input: { email: string; fullName: string }): Promise<UserRecord> {
+  async create(input: { email: string; fullName: string; role?: UserRole }): Promise<UserRecord> {
     const email = normalizeEmail(input.email);
     const existing = await this.findByEmail(email);
     if (existing) return existing;
@@ -108,7 +110,7 @@ export class InMemoryUserStore implements UserStore {
       nickname: null,
       avatarUrl: null,
       department: null,
-      role: 'PLAYER',
+      role: input.role ?? 'PLAYER',
       status: 'ACTIVE',
       createdAt: new Date(),
     };
@@ -132,5 +134,9 @@ export class InMemoryUserStore implements UserStore {
     if (!user) return null;
     user.status = status;
     return user;
+  }
+
+  async listAll(): Promise<UserRecord[]> {
+    return [...this.byId.values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   }
 }

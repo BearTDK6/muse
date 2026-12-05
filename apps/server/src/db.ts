@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
-import type { ProfilePatch, UserRecord, UserStatus, UserStore } from './users.ts';
+import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
+import type { ProfilePatch, UserRecord, UserRole, UserStatus, UserStore } from './users.ts';
 import { normalizeEmail } from './auth.ts';
 
 /**
@@ -32,9 +33,13 @@ export class PrismaUserStore implements UserStore {
     return row ? toRecord(row) : null;
   }
 
-  async create(input: { email: string; fullName: string }): Promise<UserRecord> {
+  async create(input: { email: string; fullName: string; role?: UserRole }): Promise<UserRecord> {
     const row = await this.db.user.create({
-      data: { email: normalizeEmail(input.email), fullName: input.fullName },
+      data: {
+        email: normalizeEmail(input.email),
+        fullName: input.fullName,
+        ...(input.role ? { role: input.role } : {}),
+      },
     });
     return toRecord(row);
   }
@@ -66,6 +71,71 @@ export class PrismaUserStore implements UserStore {
       return null;
     }
   }
+
+  async listAll(): Promise<UserRecord[]> {
+    const rows = await this.db.user.findMany({ orderBy: { createdAt: 'asc' } });
+    return rows.map(toRecord);
+  }
+}
+
+/**
+ * AUTH-03 — Prisma-backed `AuditLogStore` (production wiring).
+ * `detail` is stored as JSON; Prisma returns it as `unknown`, so it is
+ * narrowed back to a plain object on read.
+ */
+export class PrismaAuditLogStore implements AuditLogStore {
+  private db: PrismaClient;
+
+  constructor(db: PrismaClient = getPrismaClient()) {
+    this.db = db;
+  }
+
+  async write(input: AuditLogInput): Promise<AuditLogEntry> {
+    const row = await this.db.auditLog.create({
+      data: {
+        actorId: input.actorId,
+        action: input.action,
+        entity: input.entity,
+        entityId: input.entityId ?? null,
+        detail: input.detail ?? undefined,
+      },
+    });
+    return toAuditEntry(row);
+  }
+
+  async list(limit = 100): Promise<AuditLogEntry[]> {
+    const rows = await this.db.auditLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+    return rows.map(toAuditEntry);
+  }
+}
+
+type AuditLogRow = {
+  id: string;
+  actorId: string;
+  action: string;
+  entity: string;
+  entityId: string | null;
+  detail: unknown;
+  createdAt: Date;
+};
+
+function toAuditEntry(row: AuditLogRow): AuditLogEntry {
+  const detail = row.detail;
+  return {
+    id: row.id,
+    actorId: row.actorId,
+    action: row.action,
+    entity: row.entity,
+    entityId: row.entityId,
+    detail:
+      typeof detail === 'object' && detail !== null && !Array.isArray(detail)
+        ? (detail as Record<string, unknown>)
+        : null,
+    createdAt: row.createdAt,
+  };
 }
 
 type UserRow = {
