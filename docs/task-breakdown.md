@@ -850,8 +850,7 @@ created after each dev task lands, per the repo workflow.
 ## CHAT — Chat (Week 5)
 
 ### CHAT-01 — [Muse] Table chat + tournament chat (realtime)
-- Status: **dev-done** (commit `9131b2c`, 2026-12-05 17:36 +07) — Issue
-  GitHub #21 (dev, đã đóng); QA issue #48 đã tạo, đang chờ QA.
+- Status: **qa-passed** (QA issue #48 đã comment kết quả + đóng, 2026-12-05 17:59 +07; QA fix commit `bf315ba`) — Issue GitHub #21 (dev, đã đóng).
 - Scope: `chat:send` / `chat:new_message`, table-scoped and
   tournament-scoped rooms, history, timestamps, avatars.
 - Acceptance: table chat is visible only at that table; tournament chat
