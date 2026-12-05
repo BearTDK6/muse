@@ -597,12 +597,28 @@ created after each dev task lands, per the repo workflow.
   loại. Sau fix `hand.test.ts` 50/50 pass. Không đổi code production.
 
 ### ENG-04 — [Muse] Action timer + auto Check/Fold + elimination
-- Status: **dev-done** (dev commit `5620ec5`, 2026-12-05 14:29 +07) —
-  Issue GitHub #16 (dev, đang mở); QA issue chưa tạo.
+- Status: **qa-passed** (dev commit `5620ec5`, QA 2026-12-05 14:44 +07) —
+  Issue GitHub #16 (dev, đã đóng); QA issue #43 (đã đóng, ĐẠT).
 - Scope: 20s timer per turn, auto Check if legal else Fold, elimination
   when chips hit 0, final-table merge between hands only.
 - Acceptance: timeout auto-plays the correct fallback; eliminated player
   leaves the table; merge never happens mid-hand.
+- QA notes: chạy trong clone `/home/hatch/qa-db-02` (pull `main` lên
+  `cf846a3`), KHÔNG tạo clone mới. `npm ci` pass; lint exit 0, typecheck
+  exit 0, `db:validate` valid; `npm test` 181/181. Script QA độc lập
+  `/tmp/qa-eng04-verify.ts` 114/114 check pass × 3 lần (timer 20s đúng
+  deadline ± 1ms, extension 10s dời deadline, auto-fold khi đối mặt bet,
+  auto-check khi không có bet, 3 timeout check chơi hết flop → chia turn,
+  2 timeout fold → thắng sớm BB nhận pot 150 board rỗng, timer stale sai
+  người/street/hand + tick trước deadline + fire 2 lần đều no-op, short
+  stack BB all-in thua showdown KK thắng QQ/72o board A-5-6-7-8 → `c`
+  eliminated chip 0, `startNextHand` loại khỏi bàn, tổng chip bảo toàn
+  20100; merge: `canMergeTables` false ở cả 5 phase giữa hand, true giữa
+  các hand, `merge_mid_hand` khi merge giữa hand, 7 người/3 bàn → 2 bàn
+  4+3 giữ id t1/t2, 6 người/2 bàn → 1 bàn final giữ id t1, no-op khi chưa
+  giải thể được bàn, duplicate player / bàn rỗng bị từ chối).
+  CI run `47494711465` trên `cf846a3` completed/success, cả 2 job xanh.
+  Không cần migration/live DB (engine thuần).
 - Dev notes: `packages/poker-engine/src/timer.ts` mới (thuần): `TURN_TIMEOUT_MS`
   = 20000, `TURN_EXTENSION_MS` = 10000 (PRD đề xuất extension), `createTurnTimer` /
   `createTimerForTurn` / `timeRemainingMs` / `isTimedOut` / `extendTimer`,
