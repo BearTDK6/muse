@@ -454,10 +454,44 @@ created after each dev task lands, per the repo workflow.
 ## ENG — Poker game engine (Week 3)
 
 ### ENG-01 — [Muse] Betting rounds + legal-action validation
+- Status: **dev-done** (commit `da3c5d2`, 2026-12-05 13:14 +07) — Issue
+  GitHub #13 (dev, đã đóng); QA issue #40 đã tạo, đang chờ QA.
 - Scope: turn order, legal actions per street (Fold/Check/Call/Bet/Raise/
   All-in), min-raise, server-side validation of every action.
 - Acceptance: an illegal action (e.g. Check when facing a bet) is
   rejected with no state change; unit tests per street.
+- Dev: `packages/poker-engine/src/betting.ts` mới (thuần, không
+  dependency): `createBettingRound` (post blind pre-flop, SB = ghế sau
+  button, BB = ghế tiếp theo, UTG hành động đầu; post-flop ghế sau
+  button hành động đầu; heads-up button = BB, SB hành động đầu;
+  blind thiếu chip thì all-in phần còn lại),
+  `legalActions`/`validateAction`/`applyAction` (Fold/Check/Call/Bet/
+  Raise/All-in; `amount` của Bet/Raise là tổng bet của street — "raise-to";
+  min-raise = cỡ bet/raise trước, khởi đầu = big blind; Bet mở tối thiểu
+  = big blind; Raise tối thiểu = currentBet + minRaise, chỉ all-in thiếu
+  mới được dưới mức; short all-in raise không reopen betting cho người
+  đã hành động — chỉ Call/Fold, người chưa hành động vẫn được Raise;
+  `BettingError` với mã ổn định: `not_your_turn`, `player_not_found`,
+  `player_folded`, `player_all_in`, `round_complete`, `illegal_check`,
+  `illegal_call`, `illegal_bet`, `bet_too_small`, `illegal_raise`,
+  `raise_too_small`, `amount_exceeds_stack`, `invalid_amount`,
+  `unknown_action`), `applyAction` bất biến (validate trước, trả state
+  mới — action lậu không đổi state), `advanceStreet` (reset bet,
+  giữ pot, 1 người còn hành động được + chưa có bet thì street mới xong
+  ngay), `streetPot`/`isStreetComplete`/`amountToCall`. Test mới
+  `betting.test.ts` (24 test, theo từng street: blinds/UTG, BB option,
+  min-raise tăng dần, short all-in reopen, all-in call thiếu, fold hết,
+  heads-up, out-of-turn/unknown player, street xong thì reject, input
+  validation); `npm test` 122/122; lint/typecheck pass; `db:validate`
+  valid (cần `DATABASE_URL` trong env — thiếu thì P1012, không phải lỗi
+  schema; task này không đổi schema). Không cần migration, không cần
+  live DB (engine thuần). Bẫy: (1) `isStreetComplete` từng ghi đè
+  `complete=true` của trường hợp 1 người hành động được — đã thêm điều
+  kiện `currentBet === 0` + chỉ 1 người hành động được vào chính
+  `isStreetComplete`. (2) All-in từng được offer cả khi betting không
+  reopen — đã chặn ở cả `legalActions` lẫn `validateAction` khi all-in
+  vượt currentBet mà `canRaise=false`. `docs/poker-engine-spec.md` §3/§4
+  cập nhật (betting đã implemented).
 
 ### ENG-02 — [Muse] Pot manager: main pot, side pots, split pots
 - Scope: pot accumulation, side pots for uneven all-ins, split-pot
