@@ -109,6 +109,8 @@ export interface TableStore {
   ): Promise<TableRecord[]>;
   /** Tables of a tournament, by table number. Empty when not started. */
   listByTournament(tournamentId: string): Promise<TableRecord[]>;
+  /** One table by id, or null. WS-01 — the gateway resolves `game:join_table` by table id. */
+  findById(id: string): Promise<TableRecord | null>;
 }
 
 /** Pick a random 1-based dealer seat for a table of `size` players. */
@@ -160,5 +162,9 @@ export class InMemoryTableStore implements TableStore {
     return [...this.byId.values()]
       .filter((t) => t.tournamentId === tournamentId)
       .sort((a, b) => a.tableNumber - b.tableNumber);
+  }
+
+  async findById(id: string): Promise<TableRecord | null> {
+    return this.byId.get(id) ?? null;
   }
 }

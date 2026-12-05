@@ -3,6 +3,8 @@ import { balanceTables } from '@company-poker-club/poker-engine';
 import type { AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import { computeBlindClock, toPublicBlindClock } from './blind-clock.ts';
+import { createGateway } from './gateway.ts';
+import { InMemoryGameStateStore, type GameStateStore } from './game-state.ts';
 import {
   toPublicRegistration,
   type RegistrationStore,
@@ -46,6 +48,12 @@ export interface AppConfig {
   registrations: RegistrationStore;
   /** TRN-04 — poker tables created at tournament start. */
   tables: TableStore;
+  /**
+   * WS-01 — live hands per table for the Socket.IO gateway. Optional:
+   * a fresh in-memory store is created when omitted. Tests pass their
+   * own store so they can seed a hand and assert on the snapshot.
+   */
+  gameStates?: GameStateStore;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -185,8 +193,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function createAppServer(config: AppConfig): Server {
   const { auth, users, audit, tournaments, registrations, tables } = config;
+  const gameStates = config.gameStates ?? new InMemoryGameStateStore();
 
-  return createServer((req: IncomingMessage, res: ServerResponse) => {
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
 
@@ -1172,4 +1181,10 @@ export function createAppServer(config: AppConfig): Server {
       }
     });
   });
+
+  // WS-01 — Socket.IO gateway on the same HTTP server: JWT auth on
+  // connect, tournament/table rooms, `game:state` snapshot.
+  createGateway(server, { auth, tournaments, registrations, tables, gameStates });
+
+  return server;
 }

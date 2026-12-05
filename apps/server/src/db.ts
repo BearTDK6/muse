@@ -420,6 +420,14 @@ export class PrismaTableStore implements TableStore {
     });
     return rows.map(toTableRecord);
   }
+
+  async findById(id: string): Promise<TableRecord | null> {
+    const row = await this.db.pokerTable.findUnique({
+      where: { id },
+      include: { seats: { orderBy: { seatNumber: 'asc' } } },
+    });
+    return row ? toTableRecord(row) : null;
+  }
 }
 
 type TableRow = {
