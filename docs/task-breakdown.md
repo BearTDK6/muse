@@ -325,6 +325,40 @@ created after each dev task lands, per the repo workflow.
   (20 → 4×5), assigns dealer buttons, creates `poker_tables` rows.
 - Acceptance: starting with 20 registered players creates 4 tables of 5;
   registration closes at start.
+- Status: **dev-done** (2026-12-05 12:24 +07) — Issue GitHub #11 (dev,
+  đang mở, chờ comment + đóng); QA issue chưa tạo. Dev commit `fbebafa`
+  (`TRN-04: Tournament start: lock list + auto table assignment`,
+  10 files, +828 dòng) + commit docs này.
+- Dev: `POST /api/admin/tournaments/:id/start` (admin-only, từ
+  DRAFT/REGISTRATION/CHECK_IN → STARTING; < 2 người đăng ký → 409
+  `not_enough_players`; đã STARTING trở đi → 409
+  `tournament_not_startable`; player → 403, anon → 401, lạ → 404;
+  ghi audit `tournament.start` với `playerCount`/`tableCount`),
+  `GET /api/tournaments/:id/tables` (bất kỳ user đã đăng nhập; rỗng
+  trước khi start); `TableStore` mới (`apps/server/src/tables.ts`:
+  in-memory + Prisma, `createTables` idempotent theo tournament,
+  transaction + unique `(tournamentId, tableNumber)` làm backstop cho
+  start đồng thời); migration
+  `20261205121701_trn04_table_dealer_seat` thêm `dealerSeatNumber
+  Int?` vào `PokerTable` (1 button/bàn, ghế ngẫu nhiên bằng CSPRNG);
+  server khai báo dependency `@company-poker-club/poker-engine`
+  (`"*"` — npm 10 không hỗ trợ protocol `workspace:*`, đã thử và lỗi
+  `EUNSUPPORTEDPROTOCOL`); `docs/api-contract.md` §1.7. Test mới
+  `apps/server/test/trn-04.test.ts` (6 test) +
+  `migration-trn04.test.ts` (3 test tĩnh); root `npm test` 86/86;
+  lint/typecheck pass; `db:validate` valid. Live dev trên Postgres 16
+  trống `pokerclub_trn04` (script `/home/hatch/live-dev-trn04.sh`,
+  secret qua env caller): migrate deploy sạch + re-deploy idempotent;
+  33/33 check pass (start 200 → STARTING, 4 bàn × 5 ghế, đúng 1 dealer
+  mỗi bàn, 10000 chips/ghế, 20 userId distinct, start lần 2 → 409,
+  1 người → 409 `not_enough_players`, đăng ký/check-in/hủy sau start
+  → 409, player 403/anon 401/lạ 404, GET /tables 4 bàn + dealer,
+  DB đúng 4 `PokerTable` + 20 `TableSeat` + 1 audit
+  `tournament.start`). Quyết định: ghế ngồi dùng active registration
+  (`REGISTERED` + `CHECKED_IN`) theo đúng acceptance ("20 registered
+  players"); chưa có nút Start trên web — follow-up cho WS-04 /
+  ADMIN-01.
+- QA: (chờ chạy)
 
 ### TRN-05 — [Muse] Blind clock + pause/resume/cancel (admin)
 - Scope: server-side blind timer from `blindLevelAt`, admin

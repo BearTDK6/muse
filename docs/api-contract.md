@@ -1,11 +1,14 @@
 # Backend API Contract
 
 Source: PRD §9 (Realtime WebSocket Design) and §11 (API Specification).
-Status: **specification only, except §1.1–§1.3** — the server skeleton
+Status: **specification only, except §1.1–§1.7** — the server skeleton
 (`apps/server`) serves `GET /health` plus the AUTH-01 endpoints
 (`POST /api/auth/login`, `GET /api/users/me`), the AUTH-02 endpoints
-(`PATCH /api/users/me`, `GET /api/users/:id`) and the AUTH-03 admin
-endpoints (`GET /api/admin/users`, `PATCH /api/admin/users/:id/status`).
+(`PATCH /api/users/me`, `GET /api/users/:id`), the AUTH-03 admin
+endpoints (`GET /api/admin/users`, `PATCH /api/admin/users/:id/status`),
+the TRN-01 tournament endpoints, the TRN-02 registration endpoints,
+the TRN-03 check-in / waiting-room endpoints and the TRN-04 start /
+tables endpoints.
 Each remaining endpoint/event below is a small issue in
 `docs/task-breakdown.md` (API-* / WS-*).
 
@@ -237,6 +240,47 @@ client clock cannot shift the countdown. `startsAt` may be `null`
 404; missing/invalid token → 401. The web waiting-room screen lives
 at `/tournaments/:id` and renders this endpoint (participants, ready
 state, countdown, tournament settings, check-in / register buttons).
+
+### 1.7 Tournament start — implemented (TRN-04)
+
+**`POST /api/admin/tournaments/:id/start`** — header `Authorization:
+Bearer <token>` of an ADMIN user. Locks the player list and seats the
+tournament: the active registrations (`REGISTERED` + `CHECKED_IN`,
+oldest first — a registered-but-not-checked-in player is still seated;
+the acceptance counts *registered* players) are split with
+`balanceTables` (max 6 per table, sizes differ by at most 1), one
+`PokerTable` row per group (table numbers 1..N, status `WAITING`) with
+one `TableSeat` per player (seat numbers 1..size, `chipBalance` =
+tournament `startingChips`, `isActive`), and one dealer button per
+table on a random seat (`PokerTable.dealerSeatNumber`, TRN-04
+migration). The tournament moves `DRAFT` / `REGISTRATION` / `CHECK_IN`
+→ `STARTING`; registration, check-in and cancel already reject once
+the status leaves those three (409 `registration_closed` /
+`checkin_closed`). Starting needs at least 2 registered players →
+409 `{ \"error\": \"not_enough_players\" }` with no tables created;
+starting from any other status → 409
+`{ \"error\": \"tournament_not_startable\" }`. The start is written to
+`audit_logs` (`action` `tournament.start`, `entity` `Tournament`,
+`detail` `{ \"previousStatus\", \"newStatus\": \"STARTING\",
+\"playerCount\", \"tableCount\" }`). 200
+`{ \"tournament\": <tournament>, \"tables\": [ <table> ... ] }` where a
+table is `{ \"id\", \"tournamentId\", \"tableNumber\", \"status\",
+\"dealerSeatNumber\", \"seats\": [ { \"id\", \"tableId\", \"userId\",
+\"seatNumber\", \"chipBalance\", \"isActive\", \"dealerButton\", \"user\":
+<public profile> } ... ], \"createdAt\" }`. Non-admin → 403
+`{ \"error\": \"forbidden\" }`; unknown id → 404; missing/invalid token
+→ 401. Table creation is idempotent per tournament (existing tables
+are returned if a previous start crashed after creating them), and the
+`@@unique([tournamentId, tableNumber])` constraint is the backstop
+against a concurrent second start. No web UI yet: the admin starts
+from this endpoint; a Start button on the waiting-room page is a
+follow-up for WS-04 / ADMIN-01.
+
+**`GET /api/tournaments/:id/tables`** — header `Authorization:
+Bearer <token>`. Any authenticated user. 200
+`{ \"tables\": [ <table> ... ], \"total\": <n> }` (same table shape as
+above, by table number; empty before the tournament starts). Unknown
+id → 404; missing/invalid token → 401.
 
 ## 2. WebSocket events (Socket.IO)
 
