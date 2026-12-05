@@ -454,8 +454,15 @@ created after each dev task lands, per the repo workflow.
 ## ENG — Poker game engine (Week 3)
 
 ### ENG-01 — [Muse] Betting rounds + legal-action validation
-- Status: **dev-done** (commit `da3c5d2`, 2026-12-05 13:14 +07) — Issue
-  GitHub #13 (dev, đã đóng); QA issue #40 đã tạo, đang chờ QA.
+- Status: **qa-passed** (dev commit `da3c5d2`, QA 2026-12-05 13:22 +07) —
+  Issue GitHub #13 (dev, đã đóng); QA issue #40 đã comment kết quả + đóng.
+  QA: `npm ci` pass; lint exit 0; typecheck exit 0; `db:validate` valid;
+  `npm test` 122/122; script QA độc lập 72/72 check pass (blinds/UTG,
+  illegal check, min-raise, BB option, heads-up, short all-in reopen,
+  all-in call thiếu chip, mã lỗi + bất biến, advanceStreet); CI run
+  `47487965969` trên `main` `29ecc69` completed/success, cả 2 job xanh
+  (run trên `da3c5d2` bị cancelled do push docs supersede, không phải lỗi).
+  Không cần migration/live DB (engine thuần).
 - Scope: turn order, legal actions per street (Fold/Check/Call/Bet/Raise/
   All-in), min-raise, server-side validation of every action.
 - Acceptance: an illegal action (e.g. Check when facing a bet) is
