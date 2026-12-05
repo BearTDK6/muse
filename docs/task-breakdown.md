@@ -1436,3 +1436,42 @@ created after each dev task lands, per the repo workflow.
   đường dẫn tuyệt đối vào `qa-db-02/node_modules` (bẫy đã biết từ
   QA-03). Chưa kiểm bằng trình duyệt thật (không có
   Chromium/Playwright trên VM) — test pack chỉ, không có UI mới.
+- **#59 DEV-DONE (2026-12-06 00:47 +07):** dev commit `9a3c429` đã push
+  lên `main` (xác nhận `git ls-remote`, `main` ở `9a3c429`); issue dev
+  #59 đã comment + đóng; issue QA #61 đã tạo — đang chờ QA. Không tạo
+  branch task (dev thẳng trên `main` sau khi rebase lên `fcec874` —
+  commit qa-passed của #58 từ lần chạy QA song song). Nội dung:
+  `apps/server/src/config.ts` mới (pure): `resolveJwtSecret` —
+  `NODE_ENV=production` + `JWT_SECRET` thiếu/trống/bằng dev default
+  công khai → throw (fail-fast, exit 1 với `[auth] Refusing to start`);
+  dev giữ default để local stack zero-config; `index.ts` dùng hàm này,
+  in lỗi ra stderr + `process.exit(1)`, log xác nhận khi production
+  chạy với secret thật. `docs/deployment.md` mới: server chỉ listen
+  HTTP thường, production phải chạy sau TLS termination (reverse
+  proxy / load balancer, không expose :3001 trực tiếp), bảng env bắt
+  buộc production, hành vi fail-fast, checklist pre-public (TLS +
+  redirect HTTP→HTTPS, HSTS, CORS allowlist = domain thật,
+  `JWT_SECRET` từ secret manager, DB + backup/encryption at rest,
+  whitelist login, audit secret). `README.md` thêm mục Production
+  deployment + link docs; `docs/api-contract.md` §1.1 ghi chú
+  fail-fast. `docker-compose.yml` set `JWT_SECRET` placeholder ghi rõ
+  local-dev-only — image bake `NODE_ENV=production` nên không có nó
+  thì container từ chối start, kể cả smoke test CI; production phải
+  override từ secret manager. Test mới
+  `apps/server/test/prod-hardening.test.ts` (7 test: unit
+  resolveJwtSecret + spawn entrypoint thật — production thiếu secret
+  và dùng dev default đều exit 1, production có secret thật và dev
+  không secret đều start + `/health` 200). Không cần migration.
+  `npm test` 318/318; lint 0 errors (2 warning `<img>` đã biết);
+  typecheck pass; `docker-compose.yml` parse đúng (không có Docker
+  CLI trên VM nên smoke test compose chờ CI). Live dev trên server
+  thật (script `hidden_files/live-dev-prod59.sh`, secret random tạo
+  mới cho lần chạy, in-memory store — fail-fast chạy trước khi chạm
+  DB): 8/8 check pass (prod thiếu secret / dev default đều exit 1;
+  prod secret thật start, `/health` 200, login ký token bằng secret
+  production và `/users/me` chấp nhận; dev không secret start kèm
+  warning dev default). Bẫy: push đầu bị reject vì `main` remote đã
+  tiến lên `fcec874` (commit qa-passed #58 của lần chạy QA song song)
+  — rebase dev commit lên `origin/main` rồi push lại, không push
+  --force. Chưa kiểm bằng trình duyệt thật (không có
+  Chromium/Playwright trên VM) — test pack chỉ, không có UI mới.
