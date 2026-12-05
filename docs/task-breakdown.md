@@ -1015,11 +1015,70 @@ created after each dev task lands, per the repo workflow.
   (2) `psql` in boolean là `true`, không phải `t` — assert theo `true`.
   (3) Role `poker` trong Postgres có mật khẩu từ lần chạy trước, không khớp
   PGPASSWORD mới — phải `ALTER ROLE poker PASSWORD` lại trước khi chạy
-  live script. **Chưa xong:** tournament nhiều bàn chưa thể tới last
-  player standing — merge ENG-04 chưa được nối vào gateway, mỗi bàn kẹt
-  ở 1 người thắng (`not_enough_players`); đó là follow-up LB-01b, ghi
-  trong checkpoint, làm ở lần chạy sau.
+  live script. **Đã xong:** tournament nhiều bàn tới được last player
+  standing — merge ENG-04 đã nối vào gateway trong LB-01b (xem dưới).
 - QA: issue QA #50 đã tạo — đang chờ QA.
+
+### LB-01b — [Muse] Multi-table merge: wire ENG-04 into the gateway
+- Status: **dev-done** (2026-12-05) — Issue GitHub #51 (dev, đã đóng); QA issue #52 (đang chờ QA).
+- Scope: follow-up của LB-01 — khi số người còn lại vừa đủ ít bàn hơn,
+  gateway merge các bàn giữa các hand (không bao giờ giữa hand), người
+  chơi được chuyển bàn vẫn nhận `game:state` và chơi tiếp trên bàn còn
+  lại, tournament nhiều bàn chơi tới champion với kết quả/điểm LB-01.
+- Acceptance: tournament 7 người/2 bàn merge về 1 bàn sau lần loại đầu
+  tiên; đúng 1 `game:table_balanced`; người chuyển bàn vẫn nhận
+  `game:state`; bàn đã merge chơi tới champion với kết quả/điểm LB-01
+  đúng; không merge giữa hand; không merge khi không bàn nào tan được.
+- Dev notes: `tables.ts` thêm `TableStore.applyMerge` (+ Prisma impl
+  trong `db.ts`, một `$transaction`: ghế plan bị xóa rồi tạo lại 1..N
+  với dealer mới, ghế người đã loại được GIỮ (standings cần mọi ghế
+  từng chia bài) và đánh số lại N+1…, bàn tan → `CLOSED`). `gateway.ts`:
+  `tryMergeTables` (lock các bàn theo thứ tự id để tránh deadlock,
+  chạy sau khi lock của hand vừa xong được thả; snapshot từ
+  `survivorsAtTable` — hand đang live thì mọi người trong hand đều
+  còn sống, giữa các hand thì ghế là chuẩn; `canMergeTables` +
+  `mergeWouldDissolveTable` của engine; `applyMerge`; clear hand/timer
+  ở bàn tan; chuyển socket người chơi, emit `game:state` mới +
+  `chat:history` mới, broadcast `game:table_balanced`); `onHandCompleted`
+  trả tournament id để 3 đường gọi (`game:action`, timeout,
+  `game:start_hand`) đều thử merge sau khi xong hand; `game:start_hand`
+  từ chối bàn `CLOSED` bằng `table_closed`, và khi hand đã lưu là stale
+  (sau merge) thì chia hand mới từ ghế hiện tại với `handNumber + 1`
+  (giữ chuỗi số hand để idempotency key cũ không trùng); `alivePlayers`
+  bỏ qua bàn `CLOSED`. `results.ts`: sửa bug thật do multi-table lòi ra
+  — `buildTournamentStandings` xếp loại theo `handNumber` nhưng số hand
+  là per-table, nay xếp theo thứ tự record (chronological), tie-break
+  trong cùng hand theo `chipsAtHandStart` tăng dần rồi userId.
+  `PokerTable.tsx`: `currentTableIdRef` theo snapshot mới nhất (người
+  chơi bị chuyển bàn emit đúng bàn mới), listener `game:table_balanced`
+  đẩy feed notice. Test mới `apps/server/test/lb-01b.test.ts` (4 test:
+  standings cross-table, `applyMerge` in-memory, gateway: không merge
+  khi bàn B giữa hand → đúng 1 merge khi hand B xong + snapshot mới +
+  `table_closed`, gateway: 7 người chơi tới champion — 7 results,
+  ranks 1–7, points 100/80/65/55/45/45/30, champion 700 chip, rank
+  event loại khớp standings cuối); `npm test` 239/239; lint 0 errors
+  (1 warning `<img>` cũ); typecheck pass; `db:validate` valid. Live dev
+  trên server thật + Postgres 16 trống `pokerclub_dev_lb01b` (script
+  `/home/hatch/live-dev-lb01b.sh` + `/home/hatch/live-dev-lb01b.mjs`,
+  secret ngẫu nhiên qua env caller): WS 41/41 + shell 39/39 pass
+  (migrate deploy sạch 5 migration, idempotent; merge đúng 1 lần sau
+  khi hand B xong, không merge khi B giữa hand; 3 người chuyển bàn
+  nhận snapshot mới; bàn tan → `table_closed`; DB đúng 7
+  `TournamentResult` ranks 1–7 points 100/80/65/55/45/45/30, champion
+  700 chip, 7 `UserPoints` tổng 420, audit `tournament.complete` x1,
+  7 ghế tổng chip bảo toàn 700, ghế champion 700 active + 6 ghế 0
+  inactive); `next build` pass, `next start` trả `/game-room` 200.
+  Bẫy sửa trong lần này: (1) `alivePlayers` tin hand đã lưu thay vì
+  ghế — hand `hand-completed` cũ sau merge thiếu người vừa chuyển tới
+  nên đếm nhầm còn 1 người và đóng giải sớm với champion 400 chip;
+  nay hand đang live thì đếm mọi người trong hand (kể cả all-in 0 chip
+  — họ vẫn có thể thắng pot), giữa các hand thì đếm ghế active.
+  (2) Cùng gốc đó, rank event loại sai khi bàn khác đang giữa hand có
+  người all-in. (3) Một hand với stack 100 chip/blind 25/50 thường loại
+  2 người cùng lúc — test không được hard-code đúng 6 survivors ở merge.
+  (4) Tên bảng DB của model `PokerTable` là `"PokerTable"`, không phải
+  `"Table"` — assert live script theo đúng tên đó.
+- QA: issue QA #52 đã tạo — đang chờ QA.
 
 ### LB-02 — [Muse] Leaderboard UI: tournament + global, filters
 - Scope: current-tournament / monthly / all-time tabs, filters by
