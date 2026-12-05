@@ -12,9 +12,9 @@ datasource db {
 // and registrations; 0002 (DB-02) covers tables, seats, hands and game
 // actions, including the raw-SQL CHECK `chipBalance >= 0` on TableSeat
 // (Prisma 6.19 has no @@check attribute, so the constraint lives in the
-// migration SQL, not in this file); DB-03 adds the remaining models in a
-// later migration. NOTE (DB-03): BlindLevel.tournamentId has no relation
-// field yet — add the FK + back-relation when DB-03 lands its migration.
+// migration SQL, not in this file); 0003 (DB-03) covers results, points,
+// blind levels, chat and audit logs, and wires BlindLevel.tournamentId
+// and ChatMessage.tableId to their parent tables.
 
 enum Role {
   ADMIN
@@ -104,6 +104,7 @@ model Tournament {
   registrations  TournamentRegistration[]
   tables         PokerTable[]
   results        TournamentResult[]
+  blindLevels    BlindLevel[]
   messages       ChatMessage[]
 }
 
@@ -129,6 +130,7 @@ model PokerTable {
   tournament    Tournament  @relation(fields: [tournamentId], references: [id])
   seats         TableSeat[]
   hands         Hand[]
+  messages      ChatMessage[]
 
   @@unique([tournamentId, tableNumber])
 }
@@ -209,6 +211,7 @@ model BlindLevel {
   smallBlind   Int
   bigBlind     Int
   durationMinutes Int @default(10)
+  tournament   Tournament @relation(fields: [tournamentId], references: [id])
 
   @@unique([tournamentId, level])
 }
@@ -222,6 +225,7 @@ model ChatMessage {
   isSystem     Boolean  @default(false)
   createdAt    DateTime @default(now())
   tournament   Tournament @relation(fields: [tournamentId], references: [id])
+  table        PokerTable? @relation(fields: [tableId], references: [id])
   user         User       @relation(fields: [userId], references: [id])
 }
 
