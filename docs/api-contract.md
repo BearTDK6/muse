@@ -821,8 +821,26 @@ are the surviving tables as public tables (seats included).
 `hand` is the engine's `privateHandView` for the requesting player
 (their own hole cards, everyone else's hidden behind `hasHoleCards`)
 and is `null` when no hand is in progress at the table. The deck
-never leaves the server. CORS is open (`origin: true`) for now — the
-JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
+never leaves the server.
+
+### CORS — implemented (issue #58, follow-up QA-03)
+
+REST and the Socket.IO gateway share one origin allowlist
+(`apps/server/src/cors.ts`): `CORS_ALLOWED_ORIGINS`, comma-separated
+(`https://poker.company.example,https://play.company.example`).
+Dev default when unset: `http://localhost:3000` and
+`http://127.0.0.1:3000` (the web app on :3000, the API on :3001).
+An allowed browser origin gets `Access-Control-Allow-Origin`
+(echoed) + `Access-Control-Allow-Credentials: true` on REST
+responses, preflight (`OPTIONS`) is answered 204 with
+`Allow-Methods`/`Allow-Headers`, and the WS handshake succeeds; any
+other origin gets no CORS headers (REST) or a refused handshake
+(WS). A request with no `Origin` header is not a browser
+cross-origin request and passes through (curl, native clients, test
+clients). CORS is a second layer only — the JWT is still the auth
+boundary: an allowed origin with no/invalid token is still refused.
+Production must set `CORS_ALLOWED_ORIGINS` to the real web domain(s)
+before going public.
 
 ### Client → Server (planned)
 

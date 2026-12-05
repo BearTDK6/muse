@@ -1350,3 +1350,43 @@ created after each dev task lands, per the repo workflow.
   `tournament.create` — hành vi mới đúng).
 - Follow-up issues đã tạo: CORS `origin: true` (#58) và production
   hardening TLS/JWT_SECRET (#59).
+- **#58 DEV-DONE (2026-12-06 00:17 +07):** dev commit `e1e381a` + docs
+  `b920b36` đã push lên `main` (xác nhận `git ls-remote`); issue dev
+  #58 đã comment + đóng; issue QA #<qa> đã tạo — đang chờ QA.
+  Branch `muse/cors-allowlist-58` (đã merge `--ff-only` vào `main`,
+  đã xóa). Nội dung: `apps/server/src/cors.ts` mới (pure):
+  `normalizeOrigin` (chỉ bare http(s) origin — lowercase scheme/host,
+  bỏ trailing slash; path/query/fragment/userinfo/scheme khác → null),
+  `parseAllowedOrigins` (comma-separated, trim, dedupe, bỏ entry lỗi),
+  `resolveAllowedOrigins` (env có ≥1 origin hợp lệ thì dùng, không thì
+  default dev `http://localhost:3000` + `http://127.0.0.1:3000`),
+  `isOriginAllowed` (không có header `Origin` → cho qua — không phải
+  browser cross-origin request; có thì phải khớp đúng allowlist),
+  `createSocketCorsChecker` (dạng callback cho Socket.IO),
+  `corsHeadersForOrigin` / `corsPreflightHeaders` (ACAO echo +
+  credentials + `Vary: Origin`; preflight thêm Allow-Methods
+  GET/POST/PATCH/DELETE/OPTIONS, Allow-Headers Content-Type +
+  Authorization, Max-Age 86400). `gateway.ts` dùng checker thay cho
+  `origin: true`; `server.ts` set ACAO cho REST + trả preflight OPTIONS
+  204 ngay đầu handler (origin lạ → 204 không ACAO); `index.ts` đọc
+  `CORS_ALLOWED_ORIGINS`, log allowlist khi khởi động, truyền vào
+  `createAppServer` qua `corsAllowedOrigins` (mặc định dev khi test
+  không truyền). Không cần migration. `docs/api-contract.md` thêm mục
+  CORS. Test mới `apps/server/test/cors.test.ts` (9 test: unit
+  normalize/parse/resolve/isAllowed/headers/checker + integration qua
+  stack HTTP+WS thật — REST ACAO chỉ cho origin allowlist, preflight
+  204 đúng headers, WS origin allowlist connect / evil
+  `connect_error` / không Origin connect, default allowlist
+  localhost:3000 connect + evil bị từ chối; lưu ý `fetch` của Node
+  cấm set header `Origin` nên test REST dùng `node:http` thô).
+  `npm test` 311/311; lint 0 errors (2 warning `<img>` đã biết);
+  typecheck pass. Live dev trên server thật (script
+  `hidden_files/live-dev-cors58.sh` + `live-dev-cors58.mjs`, secret qua
+  env caller, in-memory store — CORS là tầng transport, không cần DB):
+  11/11 check shell + 6/6 check driver pass (log khởi động in đúng
+  allowlist; REST ACAO echo + credentials chỉ cho origin allowlist,
+  preflight 204; WS origin allowlist connect, evil bị từ chối, không
+  Origin connect, origin allowlist + không token/token sai vẫn bị từ
+  chối — CORS là lớp thứ hai, JWT vẫn là biên auth). Chưa kiểm bằng
+  trình duyệt thật (không có Chromium/Playwright trên VM) — QA kiểm
+  render UI nếu cần.
