@@ -353,9 +353,11 @@ Before `begin` the clock reports `started: false`, level 1,
 **WS-01 implemented (2026-12-05):** the Socket.IO gateway runs on the
 same HTTP server as the REST API (`apps/server/src/gateway.ts`, attached
 in `createAppServer`). Auth, rooms and the `game:state` snapshot below
-are live; `game:action` (WS-02), `game:reconnect` (WS-03) and `chat:*`
-(CHAT-01) are not yet handled — the gateway only registers the events
-listed under "WS-01" for now.
+are live.
+
+**WS-02 implemented (2026-12-05):** `game:start_hand` (admin only) and
+`game:action` with idempotency (see below); `game:reconnect` (WS-03)
+and `chat:*` (CHAT-01) are not yet handled.
 
 Connection flow: login → JWT → connect → validate JWT → join tournament
 room → join table room → receive game state snapshot.
@@ -394,6 +396,63 @@ failure is also emitted as `gateway:error` (`{ error, message }`).
 Error codes: `invalid_payload`, `tournament_not_found`,
 `not_registered`, `table_not_found`, `not_seated`.
 
+### WS-02 — starting a hand and playing actions
+
+Client → server:
+
+| Event | Payload | Server answer |
+| --- | --- | --- |
+| `game:start_hand` | `{ tableId }` | ack `{ ok: true, tableId, handNumber }` + `game:hand_started` to the table room + a private `game:state` snapshot to every socket in the room (each player learns their new hole cards) |
+| `game:action` | `{ tableId, action, amount?, idempotencyKey, handId? }` | ack `{ ok: true, tableId, handNumber, action }` + `game:action_updated` to the table room |
+
+`game:start_hand` is admin-only (`forbidden` otherwise). It deals the
+first hand from the table's active seats (chip balances are the starting
+stacks, blinds from the tournament, dealer seat from the table); while
+a hand is live it is rejected (`hand_in_progress`); after a hand
+finishes (`showdown` / `hand-completed`) it advances to the next hand
+(button moves, 0-chip players are eliminated by the engine) and deals
+again. Too few players with chips → `not_enough_players`.
+
+`game:action` submits one betting action: `action` is `fold` / `check` /
+`call` / `bet` / `raise` / `all-in`; `amount` is the raise-to total for
+`bet` / `raise` (the engine rejects an amount on the other actions);
+`idempotencyKey` is a client-generated UUID, required; `handId`, when
+present, must equal the live hand's `handNumber` (`hand_mismatch`
+otherwise). The sender must hold an active seat at the table — admin
+spectators cannot act (`not_seated`). With no live hand the error is
+`no_hand`. The action is validated by the engine: an illegal action is
+rejected with the engine's stable code (`not_your_turn`,
+`illegal_check`, `illegal_call`, `illegal_bet`, `bet_too_small`,
+`illegal_raise`, `raise_too_small`, `amount_exceeds_stack`,
+`invalid_amount`, `invalid_phase`, …) and the hand is untouched.
+
+On success the server stores the new hand and broadcasts
+`game:action_updated` to the whole table room:
+
+```json
+{
+  "tableId": "uuid", "handNumber": 1,
+  "action": { "playerId": "uuid", "type": "call" },
+  "hand": { "...public hand view…", "pot": 250, "toActPlayerId": "uuid" },
+  "serverTime": "2026-12-05T07:00:00.000Z"
+}
+```
+
+The broadcast carries the *public* hand view only — no hole cards, no
+deck — so every member of the room, including the actor and admin
+spectators, sees the same update (target: within 200 ms on LAN). An
+action that ends the hand early (everyone else folded) additionally
+broadcasts `game:hand_completed` with `winnerId` and `payouts`.
+
+Idempotency: the key is bound to (table, player, hand number). Replaying
+a key answers with the stored ack result plus `duplicate: true` and
+applies nothing — no state change, no second broadcast. Only
+successfully applied actions record their key, so a rejected action can
+be retried with the same key later when it has become legal. In a new
+hand the same key is a fresh submission. Actions at one table are
+serialized server-side, so two submissions arriving together cannot
+both apply against the same stale hand state.
+
 ### WS-01 — `game:state` snapshot
 
 ```json
@@ -420,7 +479,6 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | --- | --- |
 | `tournament:register` | Register for a tournament |
 | `tournament:checkin` | Check in |
-| `game:action` | Submit a game action (with idempotency key) |
 | `game:reconnect` | Reconnect and request a state snapshot |
 | `chat:send` | Send a message |
 | `chat:typing` | Typing status |
@@ -431,11 +489,11 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | --- | --- |
 | `tournament:updated` | Tournament update |
 | `tournament:started` | Tournament started |
-| `game:state` | Current game state (private view per player) |
-| `game:hand_started` | New hand |
-| `game:action_updated` | Action update |
+| `game:state` | Current game state (private view per player) — WS-01 |
+| `game:hand_started` | New hand — WS-02 |
+| `game:action_updated` | Action update — WS-02 |
 | `game:community_cards` | Board update |
-| `game:hand_completed` | Hand result |
+| `game:hand_completed` | Hand result — WS-02 (early win; showdown results ride on `game:action_updated`) |
 | `game:player_eliminated` | Player eliminated |
 | `game:table_balanced` | Table redistribution |
 | `chat:new_message` | New chat message |
@@ -450,20 +508,26 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | Other players' hole cards | Hidden until showdown |
 | Internal deck order, server random seed | Server only |
 
-## 4. Payload sketch — `game:action`
+## 4. Payload sketch — `game:action` (implemented, WS-02)
 
 Client → server:
 
 ```json
 {
   "tableId": "uuid",
-  "handId": "uuid",
+  "handId": "1",
   "action": "call",
   "amount": 200,
   "idempotencyKey": "uuid"
 }
 ```
 
-Server validates turn, chips and rules, then broadcasts
-`game:action_updated` with the new public state. Invalid actions are
-rejected with an error event and no state change.
+`handId` is the live hand's `handNumber` as a string, optional;
+`amount` is the raise-to total, only for `bet` / `raise`. Server
+validates turn, chips and rules through the engine, stores the new hand,
+then broadcasts `game:action_updated` with the new public state to the
+whole table room. Invalid actions are rejected with an error event and
+no state change. Replaying an `idempotencyKey` returns the stored ack
+with `duplicate: true` and changes nothing. See §2 (WS-02) for the full
+event table, error codes and the `game:start_hand` / `game:hand_completed`
+events.
