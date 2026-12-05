@@ -597,10 +597,34 @@ created after each dev task lands, per the repo workflow.
   loại. Sau fix `hand.test.ts` 50/50 pass. Không đổi code production.
 
 ### ENG-04 — [Muse] Action timer + auto Check/Fold + elimination
+- Status: **dev-done** (dev commit `5620ec5`, 2026-12-05 14:29 +07) —
+  Issue GitHub #16 (dev, đang mở); QA issue chưa tạo.
 - Scope: 20s timer per turn, auto Check if legal else Fold, elimination
   when chips hit 0, final-table merge between hands only.
 - Acceptance: timeout auto-plays the correct fallback; eliminated player
   leaves the table; merge never happens mid-hand.
+- Dev notes: `packages/poker-engine/src/timer.ts` mới (thuần): `TURN_TIMEOUT_MS`
+  = 20000, `TURN_EXTENSION_MS` = 10000 (PRD đề xuất extension), `createTurnTimer` /
+  `createTimerForTurn` / `timeRemainingMs` / `isTimedOut` / `extendTimer`,
+  `fallbackActionForTurn` (Check nếu hợp lệ, else Fold), `applyTimeout` qua
+  `applyHandAction` — timeout có thể kết thúc street, chạy board, thắng sớm
+  hoặc showdown như action thật; timer stale (sai người/hand/street) và tick
+  trước deadline đều no-op (`not_timed_out` / `stale_timer` / `no_turn`) nên
+  server tick chỉ fire đúng 1 lần cho đúng lượt. `packages/poker-engine/src/tables.ts`
+  mới (thuần): `canMergeTables` (chỉ true giữa các hand), `mergeTables` ném
+  `TableError('merge_mid_hand')` khi bàn đang giữa hand, no-op khi chưa
+  giải thể được bàn nào, còn lại rebalance qua `balanceTables` và giữ id
+  các bàn còn lại. Elimination dùng sẵn hand machine: người mất chip cuối
+  (kể cả qua timeout) vào `eliminatedPlayerIds`, rời bàn ở `startNextHand`.
+  Test mới `timer.test.ts` (13) + `tables.test.ts` (9); `npm test` 181/181;
+  lint/typecheck pass; `db:validate` valid. Không cần migration, không cần
+  live DB (engine thuần). `docs/poker-engine-spec.md` §3/§4 cập nhật (engine
+  core đã hoàn thành). Bẫy: (1) `Card['rank']` là số 2–14, không phải chuỗi
+  'A'/'K' — test rig deck ban đầu không match lá nào (`node --test` strip
+  type nên không báo lỗi type). (2) Reveal order ở showdown bắt đầu theo
+  chiều kim đồng hồ từ button khi không có aggression ở river — test ban
+  đầu kỳ vọng người thắng reveal trước nên fail, đã sửa assert theo đúng
+  thứ tự reveal của engine.
 
 ## WS — Realtime gameplay (Week 4)
 
