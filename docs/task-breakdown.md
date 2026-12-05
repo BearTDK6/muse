@@ -774,10 +774,78 @@ created after each dev task lands, per the repo workflow.
   inject timing.
 
 ### WS-04 — [Muse] Poker table UI (game room)
+- Status: **dev-done** (dev commit `2a85437`, 2026-12-05 16:44 +07) —
+  Issue GitHub #20 (dev); QA issue TBD.
 - Scope: table, seats, hole/community cards, pot, blinds, dealer button,
   action panel (Fold/Check/Call/Raise), 20s timer — PRD §5.3 Screen 4.
 - Acceptance: a player can complete a hand from the UI; timer and pot are
   always visible; chat does not cover the table.
+- Dev notes: `apps/web/src/components/PokerTable.tsx` mới (client
+  component: kết nối Socket.IO bằng JWT `cpc_token`, `game:join_table` /
+  `game:reconnect` khi socket rớt, render `game:state` /
+  `game:hand_started` / `game:action_updated` / `game:hand_completed` /
+  `game:player_disconnected|reconnected`; ghế xếp quanh felt, viewer ở
+  dưới cùng; hole cards lớn, community cards + pot + timer 20s ở giữa
+  bàn, pot/timer lặp lại ở header action panel nên luôn thấy; action
+  panel Fold/Check/Call/Bet/Raise/All-in + ô nhập amount, lỗi server
+  hiện đúng mã engine; nút Start hand / Deal next hand cho admin; nút
+  Leave table; banner kết quả hand suy từ view — showdown không có
+  `winnerId` nên liệt kê mọi payout; chat là panel docked ở cột bên,
+  không bao giờ che bàn — "Chat arrives with CHAT-01").
+  `apps/web/src/lib/poker-table.ts` mới (pure helpers:
+  `deriveActionPanel` — toCall/currentBet từ public view, Bet mở ở big
+  blind, Raise mặc định currentBet + big blind, server enforce min-raise
+  thật; `turnRemainingMs` — đếm 20s từ `serverTime` của update cuối +
+  clock offset; `seatPosition` — ghế trên ellipse, viewer ở đáy;
+  `formatCard`/`phaseLabel`/`displayName`) + test
+  `apps/web/test/poker-table.test.ts` (12 test); root `test` script thêm
+  `apps/web/test/*.test.ts`; `apps/web` thêm dependency
+  `socket.io-client@^4.8.4` (khớp server); `tsconfig.json` web thêm
+  `allowImportingTsExtensions` (như server/engine).
+  `apps/web/src/components/GameRoomLoader.tsx` mới + `game-room/page.tsx`
+  viết lại (`?tableId=` trực tiếp, `?tournamentId=` tìm ghế của viewer
+  qua `/tables` + `/users/me`, không param thì liệt kê tournament live;
+  `useSearchParams` sau `<Suspense>` theo đúng rule Next 16).
+  `WaitingRoom.tsx` thêm link "Open my table" khi STARTING/IN_PROGRESS.
+  **Fix kèm theo (phát hiện khi live dev):** hand kết thúc ở showdown
+  không bao giờ hoàn thành — engine tách "run showdown" (`phase =
+  showdown`) khỏi "mark complete" (`completeHand`), mà gateway không
+  gọi `completeHand` nên không có `game:hand_completed`, UI không hiện
+  banner/không có nút Deal next hand. Đã sửa `gateway.ts` ở cả 2 đường
+  (`game:action` và turn-timeout auto-play): nếu phase là `showdown`
+  thì `completeHand` trước khi store/broadcast — `action_updated` mang
+  phase `hand-completed` + showdown results, `game:hand_completed` bắn
+  ra với `winnerId: null` + payouts. Test mới `apps/server/test/ws-04.test.ts`
+  (1 test: chơi hand tới showdown bằng đúng flow UI → phase
+  `hand-completed`, payouts = pot, `hand_completed` broadcast, deal
+  hand 2 được). `docs/api-contract.md` §2 cập nhật (WS-04 client flow +
+  hand_completed cho cả showdown). Không cần migration.
+  `npm test` 213/213; lint/typecheck pass; `db:validate` valid;
+  `next build` pass (`/game-room` static + Suspense fallback).
+  Live dev trên server thật + Postgres 16 trống `pokerclub_dev_ws04`
+  (script `/home/hatch/live-dev-ws04.sh` + `/home/hatch/live-dev-ws04.mjs`,
+  secret qua env caller): 39/39 check WS + 25/25 check shell pass
+  (REST `/users/me` role ADMIN, `/tournaments` list, `/tables` seats kèm
+  user profile + tìm được ghế alice; join 4 socket, snapshot hand null,
+  start_hand admin, mỗi player nhận đúng 2 hole cards, pot = SB+BB,
+  chơi hand tới showdown bằng action check/call suy từ public view đúng
+  như UI, phase `hand-completed`, `hand_completed` có payouts = pot,
+  không view nào lộ `deck`, `serverTime` trong 10s; deal hand 2 ok,
+  snapshot pre-flop 2 lá mới; migrate deploy sạch + idempotent; DB đúng
+  1 `PokerTable` + 3 `TableSeat` + 1 audit `tournament.start`).
+  `next start` trả `/game-room` 200 với shell Suspense. Bẫy: (1) test
+  WS-04 treo >120s — listener `game:state` gắn sau khi `start_hand`
+  đã emit snapshot nên miss mãi; phải gắn listener TRƯỚC khi emit
+  start_hand (cùng bẫy trong script live hand 1/hand 2). (2) Test chạy
+  xong nhưng runner cancel — quên `socket.close()` cho các socket test
+  (WS-02 đã đóng trong finally). (3) `react-hooks/set-state-in-effect`
+  cấm setState đồng bộ trong effect — reset amount theo turn phải làm
+  bằng adjust-state-during-render, không dùng effect. (4) Pot sau deal
+  với tournament mặc định là 150 (blind 50/100), không phải 300 —
+  assert theo `smallBlind + bigBlind` trong snapshot. (5) `serverTime`
+  nằm ở envelope của broadcast, không nằm trong `hand` view — script
+  live đọc sai nên NaN. Chưa kiểm bằng trình duyệt thật (không có
+  Chromium/Playwright trên VM) — QA kiểm render UI.
 
 ## CHAT — Chat (Week 5)
 
