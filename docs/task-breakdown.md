@@ -121,6 +121,16 @@ created after each dev task lands, per the repo workflow.
 ### AUTH-02 — [Muse] User profile + nickname/avatar
 - Scope: profile read/update, nickname + avatar URL, department field.
 - Acceptance: a player can update nickname/avatar; email is immutable.
+- Status: dev-done — dev commit `8d2438e`; `PATCH /api/users/me`
+  (fullName/nickname/avatarUrl/department, `null` clears, email ignored
+  as immutable) + `GET /api/users/:id` (public profile, no email/status);
+  validation 400, auth 401, unknown user 404; 6 test AUTH-02 mới,
+  `npm test` 56/56, lint/typecheck pass, `db:validate` valid; live trên
+  Postgres 16 trống (`pokerclub_auth02`): login → PATCH → 200, email
+  không đổi dù gửi kèm trong body, `GET /me` + `GET /users/:id` đúng,
+  nickname `null` xóa được và đã persist trong DB, nickname 31 ký tự →
+  400, không token → 401, user lạ → 404; `docs/api-contract.md` §1.2.
+  Issue GitHub #6 (dev, đang chờ đóng), QA issue sẽ tạo sau.
 
 ### AUTH-03 — [Muse] Admin user management (disable/enable)
 - Scope: admin-only list users, disable/enable account; disabled users
