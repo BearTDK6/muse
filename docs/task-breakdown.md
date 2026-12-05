@@ -533,8 +533,9 @@ created after each dev task lands, per the repo workflow.
   (pots đã implemented).
 
 ### ENG-03 — [Muse] Hand state machine + showdown
-- Status: **dev-done** (dev commit `b1788d3`, 2026-12-05 13:44 +07) —
-  Issue GitHub #15 (dev, đang mở); QA issue chưa tạo.
+- Status: **qa-passed** (dev commit `b1788d3`, QA 2026-12-05 14:16 +07) —
+  Issue GitHub #15 (dev, đã đóng); QA issue #42 (đã comment kết quả + đóng).
+  QA fix commit `0d90923` (test flaky, xem ghi chú QA bên dưới).
 - Scope: `WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN →
   HAND_COMPLETED → NEXT_HAND`, showdown via `bestHandFrom7`, early win
   when all others fold.
@@ -579,6 +580,21 @@ created after each dev task lands, per the repo workflow.
   không ai hành động được. (3) `lastAction` của betting round không
   phân biệt được all-in call với all-in raise nên reveal order phải
   theo dõi aggressor riêng trong hand state.
+- QA (2026-12-05 14:16 +07, issue #42 — ĐẠT): `npm ci` pass; lint/typecheck
+  exit 0; `db:validate` valid; `npm test` 158/158; script QA độc lập
+  `/tmp/qa-eng03-verify.ts` 14/14 check pass × 3 lần (hand đầy đủ tới
+  showdown AA thắng KK/QQ pot 2800; thắng sớm pre-flop/flop; side pot
+  short all-in thắng main 300 + KK thắng side 3000; all-in chạy board tự
+  động kể cả cả 2 all-in trên blind; reveal order — all-in call ngắn
+  không tính aggression; next hand button tiến/loại 0 chip/
+  `not_enough_players`; views ẩn deck/hole cards; action lậu không đổi
+  state; conservation 100 hand ngẫu nhiên); CI run `47491493915` trên
+  `aad8317` completed/success, cả 2 job xanh. **Fix trong cùng lần QA,
+  commit `0d90923`:** test dev `startNextHand with fewer than 2 survivors
+  throws` flaky — deck ngẫu nhiên, showdown hòa thì pot chia 100/100
+  không ai bị loại (tái hiện 1 lần trong `npm test` đầu, 1/20 và 1/6
+  trong các vòng lặp); đã seed deck AA vs KK để `a` thắng chắc, `b` bị
+  loại. Sau fix `hand.test.ts` 50/50 pass. Không đổi code production.
 
 ### ENG-04 — [Muse] Action timer + auto Check/Fold + elimination
 - Scope: 20s timer per turn, auto Check if legal else Fold, elimination
