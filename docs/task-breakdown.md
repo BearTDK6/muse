@@ -850,10 +850,56 @@ created after each dev task lands, per the repo workflow.
 ## CHAT — Chat (Week 5)
 
 ### CHAT-01 — [Muse] Table chat + tournament chat (realtime)
+- Status: **dev-done** (commit `9131b2c`, 2026-12-05 17:36 +07) — Issue
+  GitHub #21 (dev, đã đóng); QA issue #48 đã tạo, đang chờ QA.
 - Scope: `chat:send` / `chat:new_message`, table-scoped and
   tournament-scoped rooms, history, timestamps, avatars.
 - Acceptance: table chat is visible only at that table; tournament chat
   reaches all players; history loads on join.
+- Dev notes: `apps/server/src/chat.ts` mới (pure + in-memory store:
+  `ChatMessage` `{ id, scope, scopeId, userId, displayName, avatarUrl,
+  text, createdAt }`, `InMemoryChatStore` cap 100 tin/room, evict cũ
+  nhất; `isChatScope`/`cleanChatText` trim + từ chối blank/quá 2000 ký
+  tự transport bound — limit sản phẩm + sanitize + mute + rate limit
+  là CHAT-02; `chatDisplayName` "Alice (ali)"/"Alice" như web);
+  `gateway.ts` thêm `chat:send` (`{ scope, scopeId, text }`: table chỉ
+  ghế active của bàn đó hoặc admin, tournament chỉ registered hoặc
+  admin; displayName + avatar snapshot từ user record lúc gửi; ack
+  `{ ok: true, message }` + broadcast `chat:new_message` tới room của
+  scope; lỗi `invalid_payload`/`table_not_found`/`tournament_not_found`/
+  `not_seated`/`not_registered`) và `chat:history` khi join
+  (`game:join_table` gửi cả table + tournament, `tournament:join` gửi
+  tournament, `game:reconnect` gửi lại cả hai; chỉ socket vừa join);
+  `server.ts` truyền `users` vào gateway. `apps/web/src/lib/poker-table.ts`
+  thêm `ChatMessage` + `sortChatMessages`/`replaceChatHistory`/
+  `appendChatMessage` (dedupe theo id — sender nhận cả ack lẫn
+  broadcast) + test `apps/web/test/chat.test.ts` (3 test);
+  `PokerTable.tsx` thay placeholder bằng panel chat docked ở cột bên
+  (tab Table/Tournament, avatar hoặc chữ cái đầu, tên + giờ, input +
+  nút Send, Enter để gửi, lỗi server hiện đúng mã).
+  Test mới `apps/server/test/chat-01.test.ts` (4 test qua stack HTTP+WS
+  thật: store cap/order/validate; table chat chỉ tới bàn đó + tournament
+  chat tới cả người chỉ ở tournament room; history khi join muộn cả 2
+  scope; từ chối scope/room lạ, outsider, blank/quá dài). Không cần
+  migration (history in-memory như game state). `docs/api-contract.md`
+  §2 cập nhật (CHAT-01 events, message shape, history).
+  `npm test` 220/220; lint/typecheck pass; `db:validate` valid;
+  `next build` pass; `next start` trả `/game-room` 200.
+  Live dev trên server thật + Postgres 16 trống `pokerclub_dev_chat01`
+  (script `/home/hatch/live-dev-chat01.sh` +
+  `/home/hatch/live-dev-chat01.mjs`, secret qua env caller): 35/35
+  check WS + 27/27 check shell pass (2 tournament, 2 bàn; table chat
+  chỉ tới bàn đó, tournament chat tới cả người chỉ ở tournament room,
+  history khi join muộn + khi reconnect, displayName "Alice (ali)" +
+  avatar snapshot đúng, text trim, createdAt tươi trong 10s, từ chối
+  not_seated/not_registered/invalid_payload, tin bị từ chối không
+  broadcast; migrate deploy sạch + idempotent; DB đúng 2 `PokerTable` +
+  6 `TableSeat` + 2 audit `tournament.start`). Bẫy: (1) test
+  deepStrictEqual broadcast vs ack fail vì broadcast thêm `serverTime`
+  — assert theo `{...sent, serverTime: sent.createdAt}`. (2) Listener
+  `chat:history` phải gắn TRƯỚC khi join (history emit trong handler
+  join) — cùng bẫy WS-04 với snapshot. Chưa kiểm bằng trình duyệt thật
+  (không có Chromium/Playwright trên VM) — QA kiểm render UI.
 
 ### CHAT-02 — [Muse] Chat moderation: mute + rate limit + length limit
 - Scope: admin mute, per-user rate limit, message length limit, input
