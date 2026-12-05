@@ -955,7 +955,7 @@ created after each dev task lands, per the repo workflow.
   `chat_unavailable` cho mute là sai, đã sửa test. Chưa kiểm bằng
   trình duyệt thật (không có Chromium/Playwright trên VM) — QA kiểm
   render UI.
-- QA: xem checkpoint (issue QA sẽ tạo sau khi dev-done).
+- QA: issue QA #49 đã tạo — đang chờ QA.
 
 ## LB — Leaderboard (Week 5)
 
