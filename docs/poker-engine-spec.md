@@ -5,9 +5,9 @@ follow-up deliverables named in issue #1 — and the one the PRD says to
 clarify first, because it decides the correctness and fairness of the game.
 
 Status: **implemented in part** — `packages/poker-engine` already contains
-the tested core below. Betting rounds, pot manager, side pots and the hand
-state machine are specified here and tracked as small issues in
-`docs/task-breakdown.md` (ENG-*), not built in the INIT commit.
+the tested core below. Betting rounds, the pot manager and the hand state
+machine are implemented; timers, auto Check/Fold and elimination handling
+are tracked as small issues in `docs/task-breakdown.md` (ENG-04).
 
 ## 1. Rules
 
@@ -40,18 +40,15 @@ WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN → HAND_COMPLETED
 | `blinds.ts` | 8 blind levels (50/100 → 1000/2000), level lookup by elapsed minutes | `blinds-points.test.ts` |
 | `betting.ts` | Betting rounds: turn order, legal actions per street (Fold / Check / Call / Bet / Raise / All-in), min-raise + short all-in reopen rules, server-side validation (`BettingError` codes), immutable `applyAction`, `advanceStreet` | `betting.test.ts` |
 | `pots.ts` | Pot manager: main pot + side pots from total hand contributions (layer algorithm), split-pot distribution with odd chips clockwise from after the button, showdown awards via `bestHandFrom7`/`compareHands`, early-win award, pot-conservation check, `potsFromBettingRound` bridge from betting rounds | `pots.test.ts` |
+| `hand.ts` | Hand state machine: `WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN → HAND_COMPLETED → NEXT_HAND`, dealing (CSPRNG shuffle, burn cards), street advance, early win when one player remains (no further board revealed), showdown via `bestHandFrom7` + `awardPots` with last-aggressor-first reveal order, button advance + elimination on the next hand, public/private state views (deck never leaves the server) | `hand.test.ts` |
 | `points.ts` | Fixed ranking points (100 / 80 / 65 / 55 / 45 / 30 / 20 / 10) | `blinds-points.test.ts` |
 
 Run: `npm test` (Node ≥ 22, no dependencies, `node:test`).
 
 ## 4. Still to build (see ENG-* issues)
 
-- **Showdown** — reveal order, winner determination via `bestHandFrom7`,
-  tie handling.
-- **Hand state machine** — transitions above, timers, auto Check/Fold,
-  elimination, final-table merge (re-balance only between hands).
-- **Game state views** — public state (community cards, pots, balances)
-  vs private state (own hole cards only; deck order never leaves the server).
+- **Action timer + elimination** (ENG-04) — 20s timer, auto Check/Fold,
+  elimination when chips hit 0, final-table merge between hands only.
 
 ## 5. Fairness invariants (must hold in every test)
 
