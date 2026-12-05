@@ -392,6 +392,49 @@ An invalid month (`?month=2026-13`, `2026-1`, …) → 400
 `{ "error": "validation_error" }`; missing/invalid token → 401. No
 migration: the boards read the LB-01 `TournamentResult` rows.
 
+### 1.10 Admin dashboard — implemented (ADMIN-01)
+
+The admin dashboard (`/admin`, PRD §5.3) reads three admin-only
+endpoints. Anonymous → 401 `{ "error": "unauthorized" }`, a signed-in
+player → 403 `{ "error": "forbidden" }`.
+
+**`GET /api/admin/overview`** — everything the dashboard needs in one
+call. 200
+`{ "employees": { "total", "active", "disabled" }, "online": { "count",
+"users": [<public profile of each connected user>] }, "tournaments": {
+"total", "active", "completed", "byStatus": { "<status>": <n>, … } },
+"recentTournaments": [<tournament>, … newest first, max 20],
+"liveTables": [{ "tournament", "table": <table with seats + each
+seat's public profile>, "hand": <hand summary> | null }], "recentAudit":
+[<audit entry with actor profile>, … newest first, max 20] }`.
+"Active" tournaments are `STARTING` / `IN_PROGRESS` / `PAUSED` —
+those are the ones with tables in play. "Online" counts distinct
+users behind the connected Socket.IO sockets (two tabs of one user
+count once). The hand summary (`phase`, `handNumber`, `pot`,
+`boardCards`, `playersActive`, `playersAllIn`, `toActPlayerId`) is
+built from the *public* hand view, so no hole cards — and never the
+deck — can reach the dashboard; a table between hands reports
+`hand: null`.
+
+**`GET /api/admin/audit-log?limit=&offset=`** — the game log, newest
+first, paginated (`limit` 1–100, default 20; `offset` default 0). 200
+`{ "entries": [{ "id", "actorId", "actor": <public profile> | null,
+"action", "entity", "entityId", "detail", "createdAt" }], "total",
+"limit", "offset" }`. The `system` actor (e.g. `tournament.complete`)
+has `actor: null`. An invalid `limit`/`offset` → 400
+`{ "error": "validation_error" }`.
+
+**`GET /api/admin/tournaments/:id/history`** — one tournament's history
+for the dashboard: the tournament, its final standings (the same
+entries as `GET /api/tournaments/:id/leaderboard`), its tables with
+seats, and the audit rows about this tournament, newest first. 200
+`{ "tournament", "completed": <bool>, "entries": […],
+"tables": […], "audit": […] }`. A tournament that has not finished
+yet reports `completed: false` with an empty `entries` list. Unknown
+id → 404 `{ "error": "not_found" }`. No migration: the endpoints read
+the existing stores (users, tournaments, tables, results, audit log)
+plus the gateway's live sockets and game states.
+
 ## 2. WebSocket events (Socket.IO)
 
 **WS-01 implemented (2026-12-05):** the Socket.IO gateway runs on the

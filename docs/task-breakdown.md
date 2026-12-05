@@ -1092,10 +1092,53 @@ created after each dev task lands, per the repo workflow.
 ## ADMIN — Admin dashboard (Week 5)
 
 ### ADMIN-01 — [Muse] Admin dashboard: stats + live tables + history
+- Status: **dev-done** (2026-12-05 22:03 +07) — Issue GitHub #25 (dev, đã
+  đóng); QA issue #54 đã tạo, đang chờ QA. Dev commit `TBD`, branch
+  `muse/admin-01-dashboard`, đã merge/push lên `main` (xác nhận
+  `git ls-remote`).
 - Scope: totals (employees, online, active/completed tournaments),
   live table view, tournament history, game logs.
 - Acceptance: admin sees live tables and can open any finished
   tournament's history.
+- Dev: `GET /api/admin/overview` (admin-only: employees total/active/
+  disabled, online = distinct users behind connected sockets, tournaments
+  total/active/completed + byStatus, recentTournaments newest first max 20,
+  liveTables của mọi giải STARTING/IN_PROGRESS/PAUSED với seats + profile và
+  hand summary từ public hand view — phase/handNumber/pot/boardCards/
+  playersActive/playersAllIn/toActPlayerId, không hole cards/deck, hand null
+  khi chưa có hand; recentAudit 20 mới nhất kèm actor profile),
+  `GET /api/admin/audit-log?limit=&offset=` (game log newest first, limit
+  1–100 mặc định 20, total để phân trang, actor `system` → null),
+  `GET /api/admin/tournaments/:id/history` (tournament + final standings
+  như leaderboard + tables + audit rows của giải đó newest first;
+  chưa xong → completed false + entries rỗng; lạ → 404). `AuditLogStore`
+  thêm `listByEntity(entity, entityId, limit)` + `count()` và `list(limit,
+  offset)` (in-memory + Prisma); gateway trả `io` về `server.ts` để đếm
+  online. Web: `/admin` (`AdminDashboard.tsx`: 4 stat card, live tables,
+  history — mở giải đã xong xem standings/tables/audit, game log có Load
+  more; trạng thái sign-in / admin-only trung thực) + link Admin ở SiteNav;
+  `lib/admin.ts` pure helpers + test `apps/web/test/admin.test.ts`.
+  Không cần migration. Test mới `apps/server/test/admin-01.test.ts`
+  (7 test); `npm test` 265/265; lint 0 errors (2 warning `<img>` cũ);
+  typecheck pass; `db:validate` valid. Live dev trên server thật +
+  Postgres 16 trống `pokerclub_dev_admin01` (script
+  `hidden_files/live-dev-admin01.sh` + `live-dev-admin01.mjs`, secret
+  qua env caller): 81/81 check pass (migrate deploy sạch + idempotent;
+  giải A 7 người/2 bàn chơi tới champion qua driver LB-01b 41/41; history
+  A completed + 7 entries ranks 1–7 points 100/80/65/55/45/45/30 + 2 bàn +
+  audit complete/start + actor là admin; giải B 3 người live với hand
+  pre-flop pot 150 + 4 socket online → overview employees 8/8/0, online 4
+  (alice + admin đúng), tournaments 2 active 1 completed 1, liveTables 1
+  đúng giải B + 3 ghế + hand summary, không có `holeCards`/`"deck"` trong
+  toàn bộ overview JSON; history B completed false + entries rỗng; audit-log
+  total ≥ 5 + phân trang không trùng lặp; 401/403/404 đúng mã; online về 0
+  sau khi driver tắt; `next build` pass, `next start` trả `/admin` 200 với
+  Suspense fallback). Bẫy: (1) `grep -c` in 0 nhưng exit 1 nên `|| echo 0`
+  in thêm dòng 0 — check "không có holeCards" dùng `grep -q` + true/false.
+  (2) `recentAudit` có 2 `tournament.begin` vì có 2 giải — assert theo
+  đúng số giải. Chưa kiểm bằng trình duyệt thật (không có Chromium/
+  Playwright trên VM) — QA kiểm render UI.
+- QA: đang chờ (issue #54).
 
 ## QA — Testing & release (Week 6)
 
