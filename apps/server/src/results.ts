@@ -1,0 +1,261 @@
+import { randomUUID } from 'node:crypto';
+import { pointsForRank } from '@company-poker-club/poker-engine';
+
+/**
+ * LB-01 — tournament completion: champion + fixed points (PRD §Module 05,
+ * Flow C, docs/api-contract.md §2).
+ *
+ * When the last player standing is found, the tournament closes and its
+ * results are recorded exactly once:
+ * - every player gets a final rank and fixed points from `pointsForRank`
+ *   (PRD table: 1st 100, 2nd 80, 3rd 65, 4th 55, 5–6th 45, 7–10th 30,
+ *   11–15th 20, 16–20th 10);
+ * - points are only awarded after the tournament is Completed, and a
+ *   tournament's results are never written twice (PRD §8.3 "Không cập
+ *   nhật kết quả tournament nhiều lần");
+ * - `UserPoints` aggregates move in the same transaction as the result
+ *   rows (Prisma) or the same synchronous block (in-memory), so a
+ *   crash can never leave results without points or points without
+ *   results.
+ *
+ * Ranking (tie-break, PRD §Module 05 "ưu tiên vị trí bị loại muộn hơn"):
+ * the champion is rank 1; every other player is ranked by elimination
+ * order — the first player eliminated is last, the last eliminated is
+ * rank 2. Players eliminated in the same hand tie-break by chips at
+ * the start of that hand: more chips means eliminated later, so the
+ * better rank. For an eliminated player, chips at hand start equal
+ * their total contribution this hand (they committed everything and
+ * won nothing back), so the record carries `chipsAtHandStart` straight
+ * from the completed hand's `contributed` field.
+ *
+ * Eliminations are tracked in memory by the gateway (`eliminated` list
+ * per tournament) because the live hand itself is in-memory: a server
+ * restart mid-tournament already loses the live hands, so it loses the
+ * elimination order too. Completion stays correct after a restart
+ * anyway — any player whose seat is inactive (0 chips) but has no
+ * elimination record is ranked at the bottom, below the recorded
+ * eliminations (they may have been eliminated before the restart, so
+ * the proven eliminations keep the better ranks), in deterministic
+ * (user-id) order.
+ */
+
+export interface EliminationRecord {
+  userId: string;
+  tournamentId: string;
+  tableId: string;
+  handNumber: number;
+  /** Chips the player started this hand with (= contributed, see above). */
+  chipsAtHandStart: number;
+  eliminatedAt: Date;
+}
+
+export interface TournamentStanding {
+  userId: string;
+  finalRank: number;
+  finalChips: number;
+  pointsEarned: number;
+}
+
+export interface TournamentResultRecord extends TournamentStanding {
+  id: string;
+  tournamentId: string;
+  createdAt: Date;
+}
+
+export interface UserPointsRecord {
+  userId: string;
+  totalTournaments: number;
+  totalWins: number;
+  totalPoints: number;
+  top3Finishes: number;
+}
+
+/**
+ * Rank every player of a finished tournament. `playerIds` is the full
+ * field (every seat ever dealt in); `eliminations` are the recorded
+ * eliminations, earliest first; `championId` is the last player
+ * standing with `championChips`. Players in `playerIds` that were
+ * eliminated but have no record (e.g. the server restarted) take the
+ * worst ranks, below the recorded eliminations.
+ */
+export function buildTournamentStandings(input: {
+  playerIds: readonly string[];
+  eliminations: readonly EliminationRecord[];
+  championId: string;
+  championChips: number;
+}): TournamentStanding[] {
+  const { playerIds, eliminations, championId, championChips } = input;
+  if (!playerIds.includes(championId)) {
+    throw new Error(`champion ${championId} is not a player of this tournament`);
+  }
+  const unique = new Set(playerIds);
+  if (unique.size !== playerIds.length) {
+    throw new Error('playerIds must not contain duplicates');
+  }
+  const recorded = new Map<string, EliminationRecord>();
+  for (const elim of eliminations) {
+    if (!unique.has(elim.userId)) {
+      throw new Error(`eliminated player ${elim.userId} is not a player of this tournament`);
+    }
+    if (elim.userId === championId) {
+      throw new Error(`champion ${championId} cannot also be eliminated`);
+    }
+    // First record wins: the same player is eliminated exactly once.
+    if (!recorded.has(elim.userId)) recorded.set(elim.userId, elim);
+  }
+  // Later elimination = better rank: sort earliest first, then by
+  // chips at hand start — fewer chips means eliminated earlier in the
+  // hand, so the player with more chips sorts later (better rank) —
+  // then by user id so the order is fully deterministic.
+  const ordered = [...recorded.values()].sort((a, b) => {
+    if (a.handNumber !== b.handNumber) return a.handNumber - b.handNumber;
+    if (a.chipsAtHandStart !== b.chipsAtHandStart) {
+      return a.chipsAtHandStart - b.chipsAtHandStart;
+    }
+    return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
+  });
+  const total = playerIds.length;
+  const standings: TournamentStanding[] = [
+    { userId: championId, finalRank: 1, finalChips: championChips, pointsEarned: pointsForRank(1) },
+  ];
+  // Unrecorded eliminations (restart fallback) take the worst ranks:
+  // they may have been eliminated before any recorded one, so the
+  // proven eliminations keep the better ranks. Deterministic order by
+  // user id — the true order is lost with the restart.
+  const unrecorded = playerIds
+    .filter((id) => id !== championId && !recorded.has(id))
+    .sort();
+  unrecorded.forEach((userId, index) => {
+    const finalRank = total - index;
+    standings.push({
+      userId,
+      finalRank,
+      finalChips: 0,
+      pointsEarned: pointsForRank(finalRank),
+    });
+  });
+  // Recorded eliminations, earliest first: the earliest takes the worst
+  // rank still free, the last recorded elimination is rank 2.
+  ordered.forEach((elim, index) => {
+    const finalRank = total - unrecorded.length - index;
+    standings.push({
+      userId: elim.userId,
+      finalRank,
+      finalChips: 0,
+      pointsEarned: pointsForRank(finalRank),
+    });
+  });
+  return standings.sort((a, b) => a.finalRank - b.finalRank);
+}
+
+export interface TournamentEliminationStore {
+  /**
+   * Record one elimination. The first record for a player wins — a
+   * player is eliminated exactly once, so a replay (e.g. the same hand
+   * completion retried) is a no-op. Returns true when this call
+   * recorded a new elimination.
+   */
+  record(tournamentId: string, elimination: EliminationRecord): boolean;
+  /** Recorded eliminations, in record order (earliest first). */
+  listByTournament(tournamentId: string): EliminationRecord[];
+}
+
+export class InMemoryTournamentEliminationStore implements TournamentEliminationStore {
+  private byTournament = new Map<string, EliminationRecord[]>();
+
+  record(tournamentId: string, elimination: EliminationRecord): boolean {
+    const list = this.byTournament.get(tournamentId) ?? [];
+    if (list.some((entry) => entry.userId === elimination.userId)) return false;
+    list.push(elimination);
+    this.byTournament.set(tournamentId, list);
+    return true;
+  }
+
+  listByTournament(tournamentId: string): EliminationRecord[] {
+    return [...(this.byTournament.get(tournamentId) ?? [])];
+  }
+}
+
+export interface TournamentResultStore {
+  /** Results of a tournament, best rank first. Empty when not completed. */
+  listByTournament(tournamentId: string): Promise<TournamentResultRecord[]>;
+  /**
+   * Record a tournament's results exactly once, and move the matching
+   * `UserPoints` aggregates in the same atomic step (one Prisma
+   * transaction, or one synchronous block in memory). When results
+   * already exist, nothing is written and `created` is false — so
+   * re-running completion changes nothing.
+   */
+  recordResults(
+    tournamentId: string,
+    standings: readonly TournamentStanding[],
+  ): Promise<{ created: boolean; results: TournamentResultRecord[] }>;
+  /** Global leaderboard aggregate for one user, or null. */
+  getUserPoints(userId: string): Promise<UserPointsRecord | null>;
+}
+
+function pointsUpdate(standing: TournamentStanding): {
+  totalTournaments: number;
+  totalWins: number;
+  totalPoints: number;
+  top3Finishes: number;
+} {
+  return {
+    totalTournaments: 1,
+    totalWins: standing.finalRank === 1 ? 1 : 0,
+    totalPoints: standing.pointsEarned,
+    top3Finishes: standing.finalRank <= 3 ? 1 : 0,
+  };
+}
+
+export class InMemoryTournamentResultStore implements TournamentResultStore {
+  private results = new Map<string, TournamentResultRecord[]>();
+  private points = new Map<string, UserPointsRecord>();
+
+  async listByTournament(tournamentId: string): Promise<TournamentResultRecord[]> {
+    return [...(this.results.get(tournamentId) ?? [])];
+  }
+
+  async recordResults(
+    tournamentId: string,
+    standings: readonly TournamentStanding[],
+  ): Promise<{ created: boolean; results: TournamentResultRecord[] }> {
+    const existing = this.results.get(tournamentId) ?? [];
+    if (existing.length > 0) return { created: false, results: [...existing] };
+    // No await between this check and the writes below, so the check
+    // and the writes are atomic within one synchronous turn.
+    const now = new Date();
+    const created: TournamentResultRecord[] = standings.map((standing) => ({
+      id: randomUUID(),
+      tournamentId,
+      userId: standing.userId,
+      finalRank: standing.finalRank,
+      finalChips: standing.finalChips,
+      pointsEarned: standing.pointsEarned,
+      createdAt: now,
+    }));
+    this.results.set(tournamentId, created);
+    for (const standing of standings) {
+      const previous = this.points.get(standing.userId) ?? {
+        userId: standing.userId,
+        totalTournaments: 0,
+        totalWins: 0,
+        totalPoints: 0,
+        top3Finishes: 0,
+      };
+      const delta = pointsUpdate(standing);
+      this.points.set(standing.userId, {
+        userId: standing.userId,
+        totalTournaments: previous.totalTournaments + delta.totalTournaments,
+        totalWins: previous.totalWins + delta.totalWins,
+        totalPoints: previous.totalPoints + delta.totalPoints,
+        top3Finishes: previous.top3Finishes + delta.top3Finishes,
+      });
+    }
+    return { created: true, results: [...created] };
+  }
+
+  async getUserPoints(userId: string): Promise<UserPointsRecord | null> {
+    return this.points.get(userId) ?? null;
+  }
+}

@@ -8,6 +8,7 @@ import {
   createTimerForTurn,
   dealHand,
   HandError,
+  pointsForRank,
   publicHandView,
   startNextHand,
   TURN_TIMEOUT_MS,
@@ -17,6 +18,7 @@ import {
 } from '@company-poker-club/poker-engine';
 import { Server as SocketServer, type Socket } from 'socket.io';
 import { bearerToken, verifyJwt, type AuthConfig, type JwtPayload } from './auth.ts';
+import type { AuditLogStore } from './audit.ts';
 import {
   CHAT_MESSAGE_MAX_LENGTH,
   chatDisplayName,
@@ -47,6 +49,14 @@ import {
   type ReconnectStore,
 } from './reconnect.ts';
 import type { RegistrationStore } from './registrations.ts';
+import {
+  buildTournamentStandings,
+  InMemoryTournamentEliminationStore,
+  InMemoryTournamentResultStore,
+  type TournamentEliminationStore,
+  type TournamentResultRecord,
+  type TournamentResultStore,
+} from './results.ts';
 import type { TableStore } from './tables.ts';
 import type { TournamentStore } from './tournaments.ts';
 import { deriveFullName, type UserStore } from './users.ts';
@@ -185,6 +195,30 @@ import { deriveFullName, type UserStore } from './users.ts';
  *   store, so killing chat leaves the game running. `chat:mute`
  *   keeps working too: mutes live in their own store, not the
  *   message store.
+ *
+ * LB-01 — tournament completion (see `results.ts`):
+ * - When a hand completes, its result is persisted to the table's
+ *   seats (chips after the hand; 0-chip players are eliminated and
+ *   their seat goes inactive), the eliminations are recorded in
+ *   elimination order, and the room hears `game:player_eliminated`
+ *   with the player's final rank and points.
+ * - When exactly one player still has chips anywhere in the
+ *   tournament, it closes: status COMPLETED, one `TournamentResult`
+ *   row per player (rank by elimination order, champion rank 1) and
+ *   the `UserPoints` aggregates move in the same atomic step, an
+ *   audit row (`tournament.complete`, actor `system`), and the
+ *   tournament room hears `tournament:completed` +
+ *   `leaderboard:updated`. Recording is idempotent — re-running
+ *   completion changes nothing — and `game:start_hand` on a completed
+ *   tournament is rejected with `tournament_completed`.
+ * - Persistence is best-effort around the game: a seat write that
+ *   fails is logged and the hand still broadcasts, so a DB outage
+ *   never freezes a table mid-tournament; the next hand completion
+ *   (or the next `game:start_hand`) retries the completion check.
+ * - Multi-table tournaments need the ENG-04 merge wired before they
+ *   can reach a single last player standing (each table otherwise
+ *   stalls at one winner) — that wiring is the LB-01 follow-up, not
+ *   this change; single-table tournaments complete end to end here.
  */
 
 export interface GatewayDeps {
@@ -205,6 +239,12 @@ export interface GatewayDeps {
   chatMutes?: ChatMuteStore;
   /** Per-user chat rate limit; defaults to a fresh in-memory limiter. */
   chatRateLimiter?: ChatRateLimiter;
+  /** Tournament results + points; defaults to a fresh in-memory store. */
+  results?: TournamentResultStore;
+  /** Elimination order per tournament; defaults to a fresh in-memory store. */
+  eliminations?: TournamentEliminationStore;
+  /** Audit log for tournament completion; optional — skipped when absent. */
+  audit?: AuditLogStore;
   /** Grace period after a disconnect (ms). Defaults to `RECONNECT_GRACE_MS` (60s). */
   reconnectGraceMs?: number;
   /** Turn length (ms). Defaults to `TURN_TIMEOUT_MS` (20s). */
@@ -307,12 +347,18 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   const chat = deps.chat ?? new InMemoryChatStore();
   const chatMutes = deps.chatMutes ?? new InMemoryChatMuteStore();
   const chatRateLimiter = deps.chatRateLimiter ?? new InMemoryChatRateLimiter();
+  const results = deps.results ?? new InMemoryTournamentResultStore();
+  const eliminations = deps.eliminations ?? new InMemoryTournamentEliminationStore();
+  const audit = deps.audit;
   const reconnectGraceMs = deps.reconnectGraceMs ?? RECONNECT_GRACE_MS;
   const turnTimeoutMs = deps.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   const runAtTable = createTableLocks();
 
   /** Tables each connected socket is seated at (socket id → table ids). */
   const seatedBySocket = new Map<string, Set<string>>();
+
+  /** LB-01 — tournaments with a completion already running (re-run guard). */
+  const finalizingTournaments = new Set<string>();
 
   const io = new SocketServer(httpServer, {
     cors: { origin: true, credentials: true },
@@ -363,6 +409,232 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       payouts: hand.payouts,
       serverTime: new Date().toISOString(),
     });
+  }
+
+  /**
+   * LB-01 — players who still have chips anywhere in the tournament.
+   * A table with a live hand reports the hand's players (chips as the
+   * engine sees them, so a mid-hand player counts as alive even
+   * though their seat still shows pre-hand chips); a table between
+   * hands reports its active seats. A player eliminated in a
+   * completed hand has 0 chips in both places, so they never count.
+   */
+  async function alivePlayers(
+    tournamentId: string,
+  ): Promise<{ userId: string; chips: number }[]> {
+    const tableList = await tables.listByTournament(tournamentId);
+    const alive = new Map<string, number>();
+    for (const table of tableList) {
+      const hand = gameStates.getHand(table.id);
+      if (hand) {
+        for (const player of hand.players) {
+          if (player.chips > 0) alive.set(player.id, player.chips);
+        }
+      } else {
+        for (const seat of table.seats) {
+          if (seat.isActive && seat.chipBalance > 0) alive.set(seat.userId, seat.chipBalance);
+        }
+      }
+    }
+    return [...alive.entries()].map(([userId, chips]) => ({ userId, chips }));
+  }
+
+  /** Broadcast a tournament's final standings to its room. */
+  function broadcastTournamentCompleted(
+    tournamentId: string,
+    resultRows: readonly TournamentResultRecord[],
+  ): void {
+    const serverTime = new Date().toISOString();
+    const standings = resultRows.map((row) => ({
+      userId: row.userId,
+      finalRank: row.finalRank,
+      finalChips: row.finalChips,
+      pointsEarned: row.pointsEarned,
+    }));
+    const payload = {
+      tournamentId,
+      championId: resultRows.find((row) => row.finalRank === 1)?.userId ?? null,
+      results: standings,
+      serverTime,
+    };
+    io.to(tournamentRoomId(tournamentId)).emit('tournament:completed', payload);
+    io.to(tournamentRoomId(tournamentId)).emit('leaderboard:updated', {
+      tournamentId,
+      results: standings,
+      serverTime,
+    });
+  }
+
+  /**
+   * LB-01 — close a tournament once its results exist: flip the
+   * status to COMPLETED and (when the status was not COMPLETED yet)
+   * tell the room. Returns null when the tournament does not exist,
+   * is cancelled, or still has more than one player standing.
+   * Idempotent: when results already exist, the only writes are the
+   * status repair above — a second run never re-records results or
+   * re-awards points.
+   */
+  async function finalizeTournament(tournamentId: string): Promise<{ created: boolean } | null> {
+    if (finalizingTournaments.has(tournamentId)) return null;
+    finalizingTournaments.add(tournamentId);
+    try {
+      const tournament = await tournaments.findById(tournamentId);
+      if (!tournament || tournament.status === 'CANCELLED') return null;
+      const existing = await results.listByTournament(tournamentId);
+      if (existing.length > 0) {
+        if (tournament.status !== 'COMPLETED') {
+          await tournaments.updateStatus(tournamentId, 'COMPLETED');
+          broadcastTournamentCompleted(tournamentId, existing);
+        }
+        return { created: false };
+      }
+      const alive = await alivePlayers(tournamentId);
+      if (alive.length !== 1) return null;
+      const champion = alive[0]!;
+      const tableList = await tables.listByTournament(tournamentId);
+      const playerIds = [...new Set(tableList.flatMap((t) => t.seats.map((s) => s.userId)))];
+      const standings = buildTournamentStandings({
+        playerIds,
+        eliminations: eliminations.listByTournament(tournamentId),
+        championId: champion.userId,
+        championChips: champion.chips,
+      });
+      let recorded: { created: boolean; results: TournamentResultRecord[] };
+      try {
+        recorded = await results.recordResults(tournamentId, standings);
+      } catch (error) {
+        console.error(`[lb-01] failed to record results for tournament ${tournamentId}:`, error);
+        return null;
+      }
+      if (!recorded.created) {
+        // Lost a race with another completion: ensure the status, but
+        // do not re-broadcast — the winning run already told the room.
+        if (tournament.status !== 'COMPLETED') {
+          await tournaments.updateStatus(tournamentId, 'COMPLETED');
+          broadcastTournamentCompleted(tournamentId, recorded.results);
+        }
+        return { created: false };
+      }
+      await tournaments.updateStatus(tournamentId, 'COMPLETED');
+      if (audit) {
+        try {
+          await audit.write({
+            actorId: 'system',
+            action: 'tournament.complete',
+            entity: 'Tournament',
+            entityId: tournamentId,
+            detail: { championId: champion.userId, playerCount: playerIds.length, results: standings },
+          });
+        } catch {
+          // Audit is best-effort: the results are already recorded.
+        }
+      }
+      broadcastTournamentCompleted(tournamentId, recorded.results);
+      // The tournament is over: drop the live hands (and their turn
+      // timers) so no table can deal another hand. No table is
+      // mid-hand here — completion only runs with one player left.
+      for (const table of tableList) {
+        gameStates.clearHand(table.id);
+        clearArmedTimer(table.id);
+      }
+      return { created: true };
+    } finally {
+      finalizingTournaments.delete(tournamentId);
+    }
+  }
+
+  /**
+   * LB-01 — close the tournament when a table just played down to one
+   * player and that player is the last one standing anywhere. Used by
+   * the `game:start_hand` path when `startNextHand` refuses to deal:
+   * the hand-completion hook is the normal trigger, this is the retry
+   * when that hook could not run (e.g. its seat write failed).
+   */
+  async function finalizeTournamentIfSingleSurvivor(tournamentId: string): Promise<boolean> {
+    const alive = await alivePlayers(tournamentId);
+    if (alive.length !== 1) return false;
+    const finalized = await finalizeTournament(tournamentId);
+    return finalized !== null;
+  }
+
+  /**
+   * LB-01 — persist one completed hand and, when it ends the
+   * tournament, close it. Runs after `game:hand_completed` is
+   * broadcast, inside the table's serialized mutation lock:
+   * 1. seats take the hand's final chips (0-chip players go inactive);
+   * 2. each player the engine eliminated is recorded in elimination
+   *    order and announced with their final rank + points (rank =
+   *    survivors + position among this hand's eliminations, most
+   *    chips at hand start first);
+   * 3. with exactly one player left standing, the tournament closes.
+   * A seat write that fails is logged and skipped — the game never
+   * blocks on persistence (the next hand completion or `start_hand`
+   * retries the completion check).
+   */
+  async function onHandCompleted(tableId: string, completedHand: HandState): Promise<void> {
+    const table = await tables.findById(tableId);
+    if (!table) return;
+    const tournamentId = table.tournamentId;
+    try {
+      await tables.updateSeats(
+        tableId,
+        completedHand.players.map((player) => ({
+          userId: player.id,
+          chipBalance: player.chips,
+          isActive: player.chips > 0,
+        })),
+      );
+    } catch (error) {
+      console.error(
+        `[lb-01] failed to persist hand ${completedHand.handNumber} seats at table ${tableId}:`,
+        error,
+      );
+    }
+    const alive = await alivePlayers(tournamentId);
+    // Most chips at hand start = eliminated latest in this hand =
+    // best rank among this hand's eliminations. For an eliminated
+    // player `contributed` is exactly their starting stack (they put
+    // everything in and won nothing back), so it is the tie-break.
+    const eliminatedThisHand = completedHand.eliminatedPlayerIds
+      .map((userId) => {
+        const player = completedHand.players.find((p) => p.id === userId);
+        return { userId, chipsAtHandStart: player?.contributed ?? 0 };
+      })
+      .sort((a, b) => {
+        if (a.chipsAtHandStart !== b.chipsAtHandStart) {
+          return b.chipsAtHandStart - a.chipsAtHandStart;
+        }
+        return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
+      });
+    const serverTime = new Date().toISOString();
+    eliminatedThisHand.forEach((elim, index) => {
+      const recorded = eliminations.record(tournamentId, {
+        userId: elim.userId,
+        tournamentId,
+        tableId,
+        handNumber: completedHand.handNumber,
+        chipsAtHandStart: elim.chipsAtHandStart,
+        eliminatedAt: new Date(),
+      });
+      if (!recorded) return;
+      const finalRank = alive.length + index + 1;
+      io.to(tournamentRoomId(tournamentId)).emit('game:player_eliminated', {
+        tableId,
+        tournamentId,
+        userId: elim.userId,
+        handNumber: completedHand.handNumber,
+        finalRank,
+        pointsEarned: pointsForRank(finalRank),
+        serverTime,
+      });
+    });
+    if (alive.length === 1) {
+      await finalizeTournament(tournamentId);
+    } else if (alive.length === 0) {
+      console.error(
+        `[lb-01] tournament ${tournamentId} has no players with chips after hand ${completedHand.handNumber} at table ${tableId}`,
+      );
+    }
   }
 
   /**
@@ -495,6 +767,9 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       );
       if (state.phase === 'hand-completed') {
         broadcastHandCompleted(tableId, state);
+        // LB-01 — persist the hand, record eliminations, maybe close
+        // the tournament. Inside the table lock, like the action path.
+        await onHandCompleted(tableId, state);
       }
       armTurnTimer(tableId, state);
     });
@@ -915,6 +1190,16 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
             );
             return;
           }
+          // LB-01 — a completed tournament deals no more hands.
+          if (tournament.status === 'COMPLETED') {
+            fail(
+              socket,
+              ack,
+              'tournament_completed',
+              `tournament ${table.tournamentId} is complete`,
+            );
+            return;
+          }
           let hand: HandState | null = gameStates.getHand(tableId);
           if (hand) {
             if (BETTING_PHASES.includes(hand.phase)) {
@@ -922,7 +1207,33 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
               return;
             }
             if (hand.phase === 'showdown') hand = completeHand(hand);
-            if (hand.phase === 'hand-completed') hand = startNextHand(hand);
+            if (hand.phase === 'hand-completed') {
+              // LB-01 — a hand that only completes here (both live
+              // paths complete showdowns eagerly, so this is just a
+              // safety net) still persists its result before the next
+              // hand is dealt.
+              await onHandCompleted(tableId, hand);
+              try {
+                hand = startNextHand(hand);
+              } catch (error) {
+                if (isEngineError(error) && error.code === 'not_enough_players') {
+                  // The table is down to one player: if that player is
+                  // the last one standing in the whole tournament,
+                  // close it instead of dealing.
+                  const finalized = await finalizeTournamentIfSingleSurvivor(table.tournamentId);
+                  if (finalized) {
+                    fail(
+                      socket,
+                      ack,
+                      'tournament_completed',
+                      `tournament ${table.tournamentId} is complete`,
+                    );
+                    return;
+                  }
+                }
+                throw error;
+              }
+            }
             hand = dealHand(hand);
           } else {
             const players = table.seats
@@ -1081,6 +1392,10 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           broadcastActionUpdated(tableId, next, actionEcho);
           if (next.phase === 'hand-completed') {
             broadcastHandCompleted(tableId, next);
+            // LB-01 — persist the hand, record eliminations, maybe
+            // close the tournament. Still inside the table lock, so
+            // the next action cannot start before the seats are saved.
+            await onHandCompleted(tableId, next);
           }
           armTurnTimer(tableId, next);
           if (isAck(ack)) ack(result);

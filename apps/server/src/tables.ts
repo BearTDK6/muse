@@ -93,6 +93,12 @@ export function toPublicTable(t: TableRecord): PublicTable {
   };
 }
 
+export interface SeatChipUpdate {
+  userId: string;
+  chipBalance: number;
+  isActive: boolean;
+}
+
 export interface TableStore {
   /**
    * Create one table per group (table numbers 1..N in group order) with
@@ -111,6 +117,16 @@ export interface TableStore {
   listByTournament(tournamentId: string): Promise<TableRecord[]>;
   /** One table by id, or null. WS-01 — the gateway resolves `game:join_table` by table id. */
   findById(id: string): Promise<TableRecord | null>;
+  /**
+   * LB-01 — persist one hand's result to its table's seats: each
+   * player's chips after the hand, and `isActive: false` for the
+   * players who hit 0 (eliminated). All updates land together
+   * (Prisma: one transaction; in-memory: no await between the reads
+   * and the writes). Returns the updated table, or null when the table
+   * does not exist. An update for a user with no seat at this table is
+   * ignored — a hand only ever carries its own table's players.
+   */
+  updateSeats(tableId: string, updates: readonly SeatChipUpdate[]): Promise<TableRecord | null>;
 }
 
 /** Pick a random 1-based dealer seat for a table of `size` players. */
@@ -166,5 +182,19 @@ export class InMemoryTableStore implements TableStore {
 
   async findById(id: string): Promise<TableRecord | null> {
     return this.byId.get(id) ?? null;
+  }
+
+  async updateSeats(tableId: string, updates: readonly SeatChipUpdate[]): Promise<TableRecord | null> {
+    const table = this.byId.get(tableId);
+    if (!table) return null;
+    // No await between the lookup and the writes, so the read and the
+    // writes are atomic within one synchronous turn.
+    for (const update of updates) {
+      const seat = table.seats.find((candidate) => candidate.userId === update.userId);
+      if (!seat) continue;
+      seat.chipBalance = update.chipBalance;
+      seat.isActive = update.isActive;
+    }
+    return table;
   }
 }

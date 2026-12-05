@@ -9,6 +9,13 @@ import type {
   RegistrationStore,
 } from './registrations.ts';
 import type {
+  TournamentResultRecord,
+  TournamentResultStore,
+  TournamentStanding,
+  UserPointsRecord,
+} from './results.ts';
+import type {
+  SeatChipUpdate,
   TableRecord,
   TableSeatRecord,
   TableStatus,
@@ -428,6 +435,159 @@ export class PrismaTableStore implements TableStore {
     });
     return row ? toTableRecord(row) : null;
   }
+
+  async updateSeats(tableId: string, updates: readonly SeatChipUpdate[]): Promise<TableRecord | null> {
+    const table = await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const existing = await tx.pokerTable.findUnique({
+        where: { id: tableId },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+      if (!existing) return null;
+      for (const update of updates) {
+        await tx.tableSeat.updateMany({
+          where: { tableId, userId: update.userId },
+          data: { chipBalance: BigInt(update.chipBalance), isActive: update.isActive },
+        });
+      }
+      return tx.pokerTable.findUnique({
+        where: { id: tableId },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+    });
+    return table ? toTableRecord(table) : null;
+  }
+}
+
+/**
+ * LB-01 — Prisma-backed `TournamentResultStore` (production wiring).
+ * `recordResults` runs inside one transaction: the existing-results
+ * check, the result inserts and the `UserPoints` upserts happen
+ * together, and the `@@unique([tournamentId, userId])` constraint is
+ * the backstop — a P2002 (a concurrent completion racing us) adopts
+ * the results that now exist instead of surfacing as a 500.
+ */
+export class PrismaTournamentResultStore implements TournamentResultStore {
+  private db: PrismaClient;
+
+  constructor(db: PrismaClient = getPrismaClient()) {
+    this.db = db;
+  }
+
+  async listByTournament(tournamentId: string): Promise<TournamentResultRecord[]> {
+    const rows = await this.db.tournamentResult.findMany({
+      where: { tournamentId },
+      orderBy: { finalRank: 'asc' },
+    });
+    return rows.map(toResultRecord);
+  }
+
+  async recordResults(
+    tournamentId: string,
+    standings: readonly TournamentStanding[],
+  ): Promise<{ created: boolean; results: TournamentResultRecord[] }> {
+    try {
+      const created = await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+        const existing = await tx.tournamentResult.findMany({ where: { tournamentId } });
+        if (existing.length > 0) return null;
+        const rows = [];
+        for (const standing of standings) {
+          rows.push(
+            await tx.tournamentResult.create({
+              data: {
+                tournamentId,
+                userId: standing.userId,
+                finalRank: standing.finalRank,
+                finalChips: BigInt(standing.finalChips),
+                pointsEarned: standing.pointsEarned,
+              },
+            }),
+          );
+        }
+        for (const standing of standings) {
+          await tx.userPoints.upsert({
+            where: { userId: standing.userId },
+            create: {
+              userId: standing.userId,
+              totalTournaments: 1,
+              totalWins: standing.finalRank === 1 ? 1 : 0,
+              totalPoints: standing.pointsEarned,
+              top3Finishes: standing.finalRank <= 3 ? 1 : 0,
+            },
+            update: {
+              totalTournaments: { increment: 1 },
+              totalWins: { increment: standing.finalRank === 1 ? 1 : 0 },
+              totalPoints: { increment: standing.pointsEarned },
+              top3Finishes: { increment: standing.finalRank <= 3 ? 1 : 0 },
+            },
+          });
+        }
+        return rows;
+      });
+      if (created === null) {
+        return { created: false, results: await this.listByTournament(tournamentId) };
+      }
+      return { created: true, results: created.map(toResultRecord) };
+    } catch (err) {
+      // Unique-constraint race: another completion recorded this
+      // tournament's results between our check and our insert. Adopt
+      // the results that now exist (same idempotent behaviour as the
+      // pre-check above) instead of surfacing a 500.
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code: unknown }).code === 'P2002'
+      ) {
+        return { created: false, results: await this.listByTournament(tournamentId) };
+      }
+      throw err;
+    }
+  }
+
+  async getUserPoints(userId: string): Promise<UserPointsRecord | null> {
+    const row = await this.db.userPoints.findUnique({ where: { userId } });
+    return row ? toUserPointsRecord(row) : null;
+  }
+}
+
+type TournamentResultRow = {
+  id: string;
+  tournamentId: string;
+  userId: string;
+  finalRank: number;
+  finalChips: bigint;
+  pointsEarned: number;
+  createdAt: Date;
+};
+
+function toResultRecord(row: TournamentResultRow): TournamentResultRecord {
+  return {
+    id: row.id,
+    tournamentId: row.tournamentId,
+    userId: row.userId,
+    finalRank: row.finalRank,
+    finalChips: Number(row.finalChips),
+    pointsEarned: row.pointsEarned,
+    createdAt: row.createdAt,
+  };
+}
+
+type UserPointsRow = {
+  userId: string;
+  totalTournaments: number;
+  totalWins: number;
+  totalPoints: number;
+  top3Finishes: number;
+};
+
+function toUserPointsRecord(row: UserPointsRow): UserPointsRecord {
+  return {
+    userId: row.userId,
+    totalTournaments: row.totalTournaments,
+    totalWins: row.totalWins,
+    totalPoints: row.totalPoints,
+    top3Finishes: row.top3Finishes,
+  };
 }
 
 type TableRow = {

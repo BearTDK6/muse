@@ -11,6 +11,10 @@ import {
   type RegistrationStore,
 } from './registrations.ts';
 import {
+  type TournamentEliminationStore,
+  type TournamentResultStore,
+} from './results.ts';
+import {
   toPublicTable,
   type TableStore,
 } from './tables.ts';
@@ -71,6 +75,14 @@ export interface AppConfig {
   chat?: ChatStore;
   chatMutes?: ChatMuteStore;
   chatRateLimiter?: ChatRateLimiter;
+  /**
+   * LB-01 — tournament results + elimination order for the gateway
+   * (tests only): fresh in-memory stores are created when omitted.
+   * Production wires the Prisma result store (`index.ts`); the
+   * elimination order stays in memory (see `results.ts`).
+   */
+  results?: TournamentResultStore;
+  eliminations?: TournamentEliminationStore;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -1211,6 +1223,9 @@ export function createAppServer(config: AppConfig): Server {
     chat: config.chat,
     chatMutes: config.chatMutes,
     chatRateLimiter: config.chatRateLimiter,
+    results: config.results,
+    eliminations: config.eliminations,
+    audit,
     reconnectGraceMs: config.reconnectGraceMs,
     turnTimeoutMs: config.turnTimeoutMs,
   });
