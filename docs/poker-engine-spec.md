@@ -39,13 +39,13 @@ WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN → HAND_COMPLETED
 | `seating.ts` | Balanced table split: ≤ 6/table, sizes differ by ≤ 1, random seats | `seating.test.ts` |
 | `blinds.ts` | 8 blind levels (50/100 → 1000/2000), level lookup by elapsed minutes | `blinds-points.test.ts` |
 | `betting.ts` | Betting rounds: turn order, legal actions per street (Fold / Check / Call / Bet / Raise / All-in), min-raise + short all-in reopen rules, server-side validation (`BettingError` codes), immutable `applyAction`, `advanceStreet` | `betting.test.ts` |
+| `pots.ts` | Pot manager: main pot + side pots from total hand contributions (layer algorithm), split-pot distribution with odd chips clockwise from after the button, showdown awards via `bestHandFrom7`/`compareHands`, early-win award, pot-conservation check, `potsFromBettingRound` bridge from betting rounds | `pots.test.ts` |
 | `points.ts` | Fixed ranking points (100 / 80 / 65 / 55 / 45 / 30 / 20 / 10) | `blinds-points.test.ts` |
 
 Run: `npm test` (Node ≥ 22, no dependencies, `node:test`).
 
 ## 4. Still to build (see ENG-* issues)
 
-- **Pot manager** — main pot + side pots for uneven all-ins, split pots.
 - **Showdown** — reveal order, winner determination via `bestHandFrom7`,
   tie handling.
 - **Hand state machine** — transitions above, timers, auto Check/Fold,
