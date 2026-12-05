@@ -574,12 +574,12 @@ Client → server:
   (`scopeId` = tournament id) is only for the registered players of
   that tournament (or admins). Table chat never leaves its table;
   tournament chat reaches every registered player at any table.
-- `text` is trimmed server-side; blank text (or text over the 2000-char
-  transport bound) is rejected as `invalid_payload`. Unknown scopes →
-  `invalid_payload`; unknown table/tournament → `table_not_found` /
-  `tournament_not_found`; outsiders → `not_seated` / `not_registered`.
-  Mute, rate limit, the product length limit and sanitization are
-  CHAT-02.
+- `text` is trimmed server-side and control characters are stripped
+  before storage (CHAT-02 sanitization); blank text is rejected as
+  `invalid_payload`, text over the 500-char product limit as
+  `message_too_long`. Unknown scopes → `invalid_payload`; unknown
+  table/tournament → `table_not_found` / `tournament_not_found`;
+  outsiders → `not_seated` / `not_registered`.
 - A message is `{ id, scope, scopeId, userId, displayName, avatarUrl,
   text, createdAt }`: the display name ("Alice (ali)" / "Alice") and
   avatar URL are snapshotted from the sender's user record at send
@@ -594,6 +594,38 @@ Client → server:
   tournament history, `game:reconnect` sends both again. History is
   in-memory per room (oldest evicted past 100); persisting chat to the
   DB is a follow-up, not part of CHAT-01.
+
+### CHAT-02 — chat moderation (mute + rate limit + length limit)
+
+Client → server:
+
+| Event | Payload | Server answer |
+| --- | --- | --- |
+| `chat:mute` (admin only) | `{ scope: "table" \| "tournament", scopeId, userId, muted: boolean, durationMs? }` | ack `{ ok: true, scope, scopeId, userId, muted, mutedUntil }` + `chat:muted` to the scope's room |
+
+- Mute (PRD CHAT-06): an admin mutes/unmutes one user in one room.
+  `muted: true` mutes until unmuted, or `durationMs` (positive
+  integer, at most 24h) later; `mutedUntil` in the ack/broadcast is an
+  ISO-8601 timestamp or `null` for an indefinite mute. The mute is
+  per-room: muting a spammer at one table never silences them in
+  tournament chat. A muted user sending in that room gets `muted` and
+  nothing is stored or broadcast. Non-admins get `forbidden`; unknown
+  room → `table_not_found` / `tournament_not_found`; unknown user →
+  `user_not_found`; bad `muted`/`durationMs` → `invalid_payload`.
+- Rate limit (PRD CHAT-08): 10 accepted messages per 10s sliding
+  window per user, shared across both scopes. A burst past that is
+  rejected with `rate_limited` (the ack carries `retryAfterMs`); a
+  rejected message never consumes budget and is never broadcast.
+- Length limit (PRD CHAT-07): 500 chars per message
+  (`message_too_long` past that); the web input caps at 500 and shows
+  a live character count.
+- Isolation (PRD: "chat server lỗi, người chơi vẫn tiếp tục được ván
+  Poker"): the chat path is fallible by design — a chat store that
+  throws answers `chat_unavailable` on `chat:send`, a history failure
+  never breaks a join, and the game handlers never touch the chat
+  store, so killing chat leaves the game running. Mutes live in their
+  own store, so `chat:mute` keeps working even when the message store
+  is dead.
 
 ### WS-01 — `game:state` snapshot
 
@@ -640,6 +672,7 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | `game:table_balanced` | Table redistribution |
 | `chat:new_message` | New chat message — CHAT-01 (table or tournament scope; see §2) |
 | `chat:history` | Recent chat history on join — CHAT-01 (`{ scope, scopeId, messages, serverTime }`) |
+| `chat:muted` | A user was muted/unmuted in a room — CHAT-02 (`{ scope, scopeId, userId, muted, mutedUntil, serverTime }`) |
 | `leaderboard:updated` | Ranking update |
 
 ## 3. State visibility

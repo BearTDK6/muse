@@ -858,9 +858,8 @@ created after each dev task lands, per the repo workflow.
 - Dev notes: `apps/server/src/chat.ts` mới (pure + in-memory store:
   `ChatMessage` `{ id, scope, scopeId, userId, displayName, avatarUrl,
   text, createdAt }`, `InMemoryChatStore` cap 100 tin/room, evict cũ
-  nhất; `isChatScope`/`cleanChatText` trim + từ chối blank/quá 2000 ký
-  tự transport bound — limit sản phẩm + sanitize + mute + rate limit
-  là CHAT-02; `chatDisplayName` "Alice (ali)"/"Alice" như web);
+  nhất; `isChatScope`/`cleanChatText` trim + từ chối blank (limit
+  500 + sanitize + mute + rate limit là CHAT-02, xem dưới);
   `gateway.ts` thêm `chat:send` (`{ scope, scopeId, text }`: table chỉ
   ghế active của bàn đó hoặc admin, tournament chỉ registered hoặc
   admin; displayName + avatar snapshot từ user record lúc gửi; ack
@@ -901,10 +900,62 @@ created after each dev task lands, per the repo workflow.
   (không có Chromium/Playwright trên VM) — QA kiểm render UI.
 
 ### CHAT-02 — [Muse] Chat moderation: mute + rate limit + length limit
+- Status: **dev-done** (2026-12-05, dev commit `09cb0ad`) — Issue GitHub #22 (dev, đã đóng sau khi comment + tạo issue QA).
 - Scope: admin mute, per-user rate limit, message length limit, input
   sanitization; chat failure never blocks gameplay.
 - Acceptance: muted user cannot send; spam burst is throttled; killing
   the chat path leaves the game running.
+- Dev notes: `apps/server/src/chat.ts` thêm `CHAT_MESSAGE_MAX_LENGTH`
+  = 500 (limit sản phẩm thay transport bound 2000 của CHAT-01;
+  `cleanChatText` giờ trả `{ ok, text }` / `{ ok: false, error:
+  'invalid_payload' | 'message_too_long' }`), `sanitizeChatText` (strip
+  control chars trừ tab/newline, strip `\r`; emoji giữ nguyên),
+  `InMemoryChatRateLimiter` (10 tin/10s sliding window per user, chung
+  cả 2 scope; chỉ tin được chấp nhận mới tính budget; `check`/`record`
+  nhận `nowMs` để test tua clock), `InMemoryChatMuteStore` (mute theo
+  từng room `scope`+`scopeId`; indefinite hoặc `durationMs`, hết hạn
+  tự hết; prune lười khi đọc); `gateway.ts` thêm `chat:mute` (`{
+  scope, scopeId, userId, muted, durationMs? }`, admin-only, tối đa
+  24h; kiểm tra room + user tồn tại; broadcast `chat:muted` tới room;
+  lỗi `forbidden`/`user_not_found`/`invalid_payload`) và trong
+  `chat:send` kiểm tra mute (`muted`) rồi rate limit (`rate_limited`
+  kèm `retryAfterMs`) trước khi store; tin bị từ chối không store,
+  không broadcast, không tốn budget; `emitChatHistory` bọc try/catch
+  (history lỗi không phá join); `chat.add` + broadcast bọc try/catch
+  → `chat_unavailable`; `server.ts` truyền `chat`/`chatMutes`/
+  `chatRateLimiter` qua `AppConfig` để test inject store lỗi.
+  `PokerTable.tsx`: input `maxLength={500}` + đếm ký tự, nút
+  Mute/Unmute của admin cạnh mỗi tin nhắn người khác, nghe
+  `chat:muted` để cập nhật, input disable + thông báo khi tự bị mute,
+  lỗi `muted`/`rate_limited`/`message_too_long` hiện đúng message
+  server. Test mới `apps/server/test/chat-02.test.ts` (8 test: unit
+  sanitize/limit/rate-limiter/mute-store; gateway mute + unmute +
+  hết hạn + per-room + validation + forbidden; burst 10 ok → 11th
+  `rate_limited`, user khác không ảnh hưởng; length/sanitize qua
+  `chat:send`; isolation với `FailingChatStore` — `chat:send` →
+  `chat_unavailable`, join vẫn ok, `chat:mute` vẫn chạy vì store
+  riêng, `game:start_hand` + `game:action` vẫn trả lời bình thường).
+  `npm test` 228/228; lint/typecheck pass; `db:validate` valid; `next
+  build` pass; `next start` trả `/game-room` 200. Live dev trên
+  server thật + Postgres 16 trống `pokerclub_dev_chat02` (script
+  `/home/hatch/live-dev-chat02.sh` + `/home/hatch/live-dev-chat02.mjs`,
+  secret qua env caller): 34/34 check WS + 19/19 check shell pass
+  (mute table → `muted`, không broadcast, `chat:muted` tới room,
+  tournament vẫn gửi được, non-admin `forbidden`, unmute + hết hạn
+  1s, 501 → `message_too_long`, 500 ok, control chars strip, burst
+  10 ok → 11th `rate_limited` + `retryAfterMs`, bob không ảnh hưởng,
+  `start_hand` sau đó deal đủ 2 lá riêng không `deck`; migrate deploy
+  sạch + idempotent; DB đúng 1 `PokerTable` + 4 `TableSeat` + 1 audit
+  `tournament.start`). Bẫy: (1) Node type-stripping không hỗ trợ
+  constructor parameter properties (`private readonly` trong
+  constructor) — dùng field thường + gán trong constructor. (2)
+  `isAdmin` đã có sẵn trong `PokerTable.tsx` (dòng 179) — dùng lại,
+  không khai báo thêm. (3) `chat:mute` không chạm tới message store
+  nên store chết thì mute vẫn chạy — test isolation ban đầu kỳ vọng
+  `chat_unavailable` cho mute là sai, đã sửa test. Chưa kiểm bằng
+  trình duyệt thật (không có Chromium/Playwright trên VM) — QA kiểm
+  render UI.
+- QA: xem checkpoint (issue QA sẽ tạo sau khi dev-done).
 
 ## LB — Leaderboard (Week 5)
 
