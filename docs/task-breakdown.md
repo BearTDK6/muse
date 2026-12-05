@@ -1250,9 +1250,38 @@ created after each dev task lands, per the repo workflow.
   Playwright trên VM) — QA kiểm render UI nếu cần.
 
 ### QA-03 — [Muse] Security review: auth, WS, anti-cheat checks
-- Status: **dev-done** (dev commit `7a6ba40`, docs `4065f21` đã push
-  lên `main`, xác nhận `git ls-remote`, `main` ở `4065f21`) —
-  Issue GitHub #28 (dev, đã đóng); QA issue #57 (đã tạo) — đang chờ QA.
+- Status: **qa-passed** (dev commit `7a6ba40`, docs `4065f21`; QA issue
+  #57 đã comment kết quả + đóng) — Issue GitHub #28 (dev, đã đóng);
+  QA issue #57 (đã đóng).
+- QA notes: QA chạy trong clone đã được phép `/home/hatch/qa-db-02`
+  (pull `main` lên `0e11f70`). `npm ci` pass; lint 0 errors (2 warning
+  `<img>` đã biết); typecheck pass; `db:validate` valid; `npm test`
+  302/302. Script QA độc lập `hidden_files/qa-qa03-verify.ts`:
+  3216/3216 check × 3 lần, dữ liệu khác dev test (eve/frank/grace,
+  blind 10/20, 5000 chip, pot 30; giả mạo đoạn signature token; ghost
+  token thử cả REST; disable grace; call rồi raise lên 80 với field
+  chèn thêm; rate limit ở scope table; tin đúng 500 ký tự được chấp
+  nhận; mute ở scope table; RNG 3000 lần xào đếm lá về cuối, bounds
+  [28, 92]; grep toàn repo không có `Math.random`; audit kiểm qua
+  REST audit-log + history). Live QA trên server thật + Postgres 16
+  trống `pokerclub_qa_qa03` (script `hidden_files/live-qa-qa03.sh` +
+  `live-qa-qa03.mjs`): 44/44 shell + 33/33 driver WS pass (migrate
+  sạch + idempotent; audit rows có thật trong `AuditLog` với actor
+  đúng — mute/unmute ghi `entityId` là table id vì mute ở scope
+  table; token grace trước khi disable → 401 REST + WS
+  `connect_error` trong lúc DISABLED, re-enable dùng lại được; hand
+  thật pot 30→50 sau call, không `deck` ở payload nào; rate limit
+  live 10 tin/10s, tin 11 → `rate_limited`). CI run `47543300728`
+  trên `4065f21` và `47543492745` trên `0e11f70` đều success. Cả 2
+  fix của dev đứng vững khi kiểm độc lập. Không phát hiện lỗi; không
+  sửa code production. Bẫy QA: (1) broadcast tin 500 ký tự về muộn
+  làm sai check "tin bị từ chối không broadcast" — thêm sleep trước
+  khi chụp baseline. (2) Live driver treo vì tạo cả 5 socket rồi mới
+  `awaitConnect` — kiểm `socket.connected` trước + timeout 10s.
+  (3) Driver crash vì shell quên truyền `GRACE_ID` — bổ sung env +
+  guard. (4) Assert sai `entityId` của row `chat.mute` (là table id
+  khi mute ở scope table). (5) Ngưỡng RNG [30, 90] hơi chặt (~3.7σ)
+  nên 1/7 lần chạy chạm ngưỡng — nới thành [28, 92].
 - Scope: role guards on admin endpoints, WS room permission checks,
   no deck/chip mutation from client, audit log coverage.
 - Acceptance: checklist from PRD §10 passes; findings filed as issues.
