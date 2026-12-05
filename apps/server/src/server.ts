@@ -2,6 +2,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import {
+  toPublicRegistration,
+  type RegistrationStore,
+} from './registrations.ts';
+import {
   toPublicTournament,
   validateTournamentCreate,
   validateTournamentPatch,
@@ -32,6 +36,8 @@ export interface AppConfig {
   audit: AuditLogStore;
   /** TRN-01 — admin tournament CRUD. */
   tournaments: TournamentStore;
+  /** TRN-02 — tournament registration (once per user). */
+  registrations: RegistrationStore;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -170,7 +176,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function createAppServer(config: AppConfig): Server {
-  const { auth, users, audit, tournaments } = config;
+  const { auth, users, audit, tournaments, registrations } = config;
 
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -539,6 +545,133 @@ export function createAppServer(config: AppConfig): Server {
           return;
         }
         sendJson(res, 200, toPublicTournament(updated));
+        return;
+      }
+
+      // POST /api/tournaments/:id/register — TRN-02: any authenticated
+      // user registers for a tournament. Registration is open while the
+      // tournament is DRAFT or REGISTRATION: there is no separate
+      // open-registration endpoint yet, so a freshly created (DRAFT)
+      // tournament already accepts registrations, and registration closes
+      // once check-in starts (TRN-03) or the tournament starts (TRN-04).
+      // A second registration → 409 `already_registered` (no duplicate
+      // row); a full tournament (`maxPlayers` active registrations) →
+      // 409 `tournament_full`. 201 with the registration + the caller's
+      // public profile.
+      const tournamentRegisterMatch =
+        req.method === 'POST' ? /^\/api\/tournaments\/([^/]+)\/register$/.exec(url.pathname) : null;
+      if (tournamentRegisterMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentRegisterMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (tournament.status !== 'DRAFT' && tournament.status !== 'REGISTRATION') {
+          sendJson(res, 409, {
+            error: 'registration_closed',
+            message: 'Registration is closed for this tournament',
+          });
+          return;
+        }
+        const result = await registrations.register(tournament.id, caller.id, tournament.maxPlayers);
+        if (!result.ok) {
+          if (result.reason === 'already_registered') {
+            sendJson(res, 409, {
+              error: 'already_registered',
+              message: 'You are already registered for this tournament',
+            });
+          } else {
+            sendJson(res, 409, {
+              error: 'tournament_full',
+              message: 'This tournament is full',
+            });
+          }
+          return;
+        }
+        sendJson(res, 201, {
+          ...toPublicRegistration(result.registration),
+          user: toPublicProfile(caller),
+        });
+        return;
+      }
+
+      // DELETE /api/tournaments/:id/register — TRN-02: cancel your own
+      // registration before the tournament starts. Allowed while DRAFT,
+      // REGISTRATION or CHECK_IN; once STARTING (or later) → 409
+      // `registration_closed`. No active registration → 404
+      // `registration_not_found`. 200 with the cancelled registration.
+      const tournamentCancelMatch =
+        req.method === 'DELETE' ? /^\/api\/tournaments\/([^/]+)\/register$/.exec(url.pathname) : null;
+      if (tournamentCancelMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentCancelMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (
+          tournament.status !== 'DRAFT' &&
+          tournament.status !== 'REGISTRATION' &&
+          tournament.status !== 'CHECK_IN'
+        ) {
+          sendJson(res, 409, {
+            error: 'registration_closed',
+            message: 'Registration can no longer be cancelled for this tournament',
+          });
+          return;
+        }
+        const cancelled = await registrations.cancel(tournament.id, caller.id);
+        if (!cancelled) {
+          sendJson(res, 404, {
+            error: 'registration_not_found',
+            message: 'You are not registered for this tournament',
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ...toPublicRegistration(cancelled),
+          user: toPublicProfile(caller),
+        });
+        return;
+      }
+
+      // GET /api/tournaments/:id/registrations — TRN-02: active
+      // registrations (REGISTERED + CHECKED_IN), oldest first, with each
+      // player's public profile. Any authenticated user (the waiting room
+      // in TRN-03 shows the participant list). Cancelled registrations
+      // are not listed.
+      const tournamentRegistrationsMatch =
+        req.method === 'GET' ? /^\/api\/tournaments\/([^/]+)\/registrations$/.exec(url.pathname) : null;
+      if (tournamentRegistrationsMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentRegistrationsMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        const active = await registrations.listActive(tournament.id);
+        const entries: Array<Record<string, unknown>> = [];
+        for (const registration of active) {
+          const player = await users.findById(registration.userId);
+          entries.push({
+            ...toPublicRegistration(registration),
+            user: player ? toPublicProfile(player) : null,
+          });
+        }
+        sendJson(res, 200, { registrations: entries, total: entries.length });
         return;
       }
 

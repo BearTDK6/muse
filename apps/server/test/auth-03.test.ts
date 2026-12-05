@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { InMemoryAuditLogStore } from '../src/audit.ts';
 import { parseAllowedEmails } from '../src/auth.ts';
+import { InMemoryRegistrationStore } from '../src/registrations.ts';
 import { createAppServer } from '../src/server.ts';
 import { InMemoryTournamentStore } from '../src/tournaments.ts';
 import { InMemoryUserStore } from '../src/users.ts';
@@ -25,6 +26,7 @@ async function startTestServer() {
     users,
     audit,
     tournaments: new InMemoryTournamentStore(),
+    registrations: new InMemoryRegistrationStore(),
   });
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const address = server.address();

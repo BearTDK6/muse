@@ -1,6 +1,12 @@
 import { PrismaClient } from '@prisma/client';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
 import type {
+  RegisterResult,
+  RegistrationRecord,
+  RegistrationStatus,
+  RegistrationStore,
+} from './registrations.ts';
+import type {
   TournamentCreateInput,
   TournamentPatch,
   TournamentRecord,
@@ -187,6 +193,118 @@ export class PrismaTournamentStore implements TournamentStore {
       return null;
     }
   }
+}
+
+/**
+ * TRN-02 — Prisma-backed `RegistrationStore` (production wiring).
+ * `register` runs inside a transaction: the capacity count and the
+ * create/reactivate happen together, and the `@@unique([tournamentId,
+ * userId])` constraint is the backstop — a P2002 maps to
+ * `already_registered` instead of surfacing as a 500.
+ */
+export class PrismaRegistrationStore implements RegistrationStore {
+  private db: PrismaClient;
+
+  constructor(db: PrismaClient = getPrismaClient()) {
+    this.db = db;
+  }
+
+  async register(
+    tournamentId: string,
+    userId: string,
+    maxPlayers: number,
+  ): Promise<RegisterResult> {
+    try {
+      const registration = await this.db.$transaction(async (tx) => {
+        const existing = await tx.tournamentRegistration.findUnique({
+          where: { tournamentId_userId: { tournamentId, userId } },
+        });
+        if (existing && existing.status !== 'CANCELLED') {
+          return null;
+        }
+        const active = await tx.tournamentRegistration.count({
+          where: { tournamentId, status: { not: 'CANCELLED' } },
+        });
+        if (active >= maxPlayers) {
+          return undefined;
+        }
+        if (existing) {
+          return tx.tournamentRegistration.update({
+            where: { id: existing.id },
+            data: { status: 'REGISTERED', registeredAt: new Date() },
+          });
+        }
+        return tx.tournamentRegistration.create({
+          data: { tournamentId, userId, status: 'REGISTERED' },
+        });
+      });
+      if (registration === null) return { ok: false, reason: 'already_registered' };
+      if (registration === undefined) return { ok: false, reason: 'tournament_full' };
+      return { ok: true, registration: toRegistrationRecord(registration) };
+    } catch (err) {
+      // Unique-constraint race: another request registered the same user
+      // between the check and the create.
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code: unknown }).code === 'P2002'
+      ) {
+        return { ok: false, reason: 'already_registered' };
+      }
+      throw err;
+    }
+  }
+
+  async findActive(tournamentId: string, userId: string): Promise<RegistrationRecord | null> {
+    const row = await this.db.tournamentRegistration.findUnique({
+      where: { tournamentId_userId: { tournamentId, userId } },
+    });
+    if (!row || row.status === 'CANCELLED') return null;
+    return toRegistrationRecord(row);
+  }
+
+  async cancel(tournamentId: string, userId: string): Promise<RegistrationRecord | null> {
+    const active = await this.findActive(tournamentId, userId);
+    if (!active) return null;
+    const row = await this.db.tournamentRegistration.update({
+      where: { id: active.id },
+      data: { status: 'CANCELLED' },
+    });
+    return toRegistrationRecord(row);
+  }
+
+  async listActive(tournamentId: string): Promise<RegistrationRecord[]> {
+    const rows = await this.db.tournamentRegistration.findMany({
+      where: { tournamentId, status: { not: 'CANCELLED' } },
+      orderBy: { registeredAt: 'asc' },
+    });
+    return rows.map(toRegistrationRecord);
+  }
+
+  async countActive(tournamentId: string): Promise<number> {
+    return this.db.tournamentRegistration.count({
+      where: { tournamentId, status: { not: 'CANCELLED' } },
+    });
+  }
+}
+
+type RegistrationRow = {
+  id: string;
+  tournamentId: string;
+  userId: string;
+  status: RegistrationStatus;
+  registeredAt: Date;
+};
+
+function toRegistrationRecord(row: RegistrationRow): RegistrationRecord {
+  return {
+    id: row.id,
+    tournamentId: row.tournamentId,
+    userId: row.userId,
+    status: row.status,
+    registeredAt: row.registeredAt,
+  };
 }
 
 type TournamentRow = {

@@ -157,6 +157,49 @@ values, so e.g. raising `smallBlind` above the current `bigBlind` is
 rejected. At least one updatable field must be present. Non-admin →
 403; unknown id → 404; invalid values → 400.
 
+### 1.5 Tournament registration — implemented (TRN-02)
+
+Registration shape: 200/201 `{ "id", "tournamentId", "userId",
+"status", "registeredAt", "user": <public profile> }` (`registeredAt`
+ISO-8601; `status` is one of `REGISTERED`, `CHECKED_IN`, `CANCELLED`;
+the nested `user` is the AUTH-02 public profile — no email, no account
+status). No migration was needed: the `TournamentRegistration` table
+already exists from DB-01 with a unique `(tournamentId, userId)`
+constraint.
+
+**`POST /api/tournaments/:id/register`** — header `Authorization:
+Bearer <token>`. Any authenticated user registers themselves (one
+active registration per user per tournament). Registration is open
+while the tournament is `DRAFT` or `REGISTRATION`: there is no
+separate open-registration endpoint yet, so a freshly created (DRAFT)
+tournament already accepts registrations; registration closes once
+check-in starts (TRN-03) or the tournament starts (TRN-04) — then 409
+`{ "error": "registration_closed" }`. A second registration while
+active → 409 `{ "error": "already_registered" }` and no duplicate row
+is created (the store checks first; the unique constraint is the
+backstop). When the number of active registrations reaches the
+tournament's `maxPlayers` → 409 `{ "error": "tournament_full" }`
+(the 21st registration for a default 20-player tournament). 201 with
+the registration. Unknown id → 404; missing/invalid token → 401.
+
+**`DELETE /api/tournaments/:id/register`** — header `Authorization:
+Bearer <token>`. Cancels the caller's own registration before the
+tournament starts: allowed while `DRAFT`, `REGISTRATION` or
+`CHECK_IN`; once `STARTING` (or later) → 409 `{ "error":
+"registration_closed" }`. The row is kept with status `CANCELLED`,
+which frees the seat — the same user may register again, which
+reactivates the same row instead of creating a second one. No active
+registration → 404 `{ "error": "registration_not_found" }`. 200 with
+the cancelled registration. Unknown id → 404; missing/invalid token
+→ 401.
+
+**`GET /api/tournaments/:id/registrations`** — header `Authorization:
+Bearer <token>`. Any authenticated user. 200 `{ "registrations": [
+... ], "total": <n> }`: active registrations (`REGISTERED` +
+`CHECKED_IN`), oldest first, each with the player's public profile.
+Cancelled registrations are not listed. Unknown id → 404;
+missing/invalid token → 401.
+
 ## 2. WebSocket events (Socket.IO)
 
 Connection flow: login → JWT → connect → validate JWT → join tournament
