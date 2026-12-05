@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { balanceTables } from '@company-poker-club/poker-engine';
-import type { AuditLogStore } from './audit.ts';
+import { balanceTables, publicHandView } from '@company-poker-club/poker-engine';
+import type { Server as SocketServer } from 'socket.io';
+import type { AuditLogEntry, AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import { computeBlindClock, toPublicBlindClock } from './blind-clock.ts';
 import type { ChatMuteStore, ChatRateLimiter, ChatStore } from './chat.ts';
@@ -22,6 +23,7 @@ import {
 } from './results.ts';
 import {
   toPublicTable,
+  type TableRecord,
   type TableStore,
 } from './tables.ts';
 import {
@@ -256,6 +258,78 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createAppServer(config: AppConfig): Server {
   const { auth, users, audit, tournaments, registrations, tables } = config;
   const gameStates = config.gameStates ?? new InMemoryGameStateStore();
+  /**
+   * ADMIN-01 — the Socket.IO server behind the gateway, kept so the
+   * admin overview can count who is online right now. Assigned below
+   * when the gateway is created (synchronously, before this factory
+   * returns), so every request handler sees it.
+   */
+  let gatewayIo: SocketServer | null = null;
+
+  /** ADMIN-01 — distinct user ids behind the currently connected sockets. */
+  function onlineUserIds(): string[] {
+    if (!gatewayIo) return [];
+    const ids = new Set<string>();
+    for (const socket of gatewayIo.sockets.sockets.values()) {
+      const userId = (socket.data as { userId?: unknown }).userId;
+      if (typeof userId === 'string') ids.add(userId);
+    }
+    return [...ids].sort();
+  }
+
+  /** ADMIN-01 — an audit row with the actor's public profile attached. */
+  async function enrichAuditEntry(entry: AuditLogEntry): Promise<Record<string, unknown>> {
+    const actor = entry.actorId === 'system' ? null : await users.findById(entry.actorId);
+    return {
+      id: entry.id,
+      actorId: entry.actorId,
+      actor: actor ? toPublicProfile(actor) : null,
+      action: entry.action,
+      entity: entry.entity,
+      entityId: entry.entityId,
+      detail: entry.detail,
+      createdAt: entry.createdAt.toISOString(),
+    };
+  }
+
+  /** ADMIN-01 — a table with each seat's public profile attached. */
+  async function enrichTable(table: TableRecord): Promise<Record<string, unknown>> {
+    const publicTable = toPublicTable(table);
+    const seats: Array<Record<string, unknown>> = [];
+    for (const seat of publicTable.seats) {
+      const player = await users.findById(seat.userId);
+      seats.push({ ...seat, user: player ? toPublicProfile(player) : null });
+    }
+    return { ...publicTable, seats };
+  }
+
+  /**
+   * ADMIN-01 — the live hand at a table, reduced to what an admin
+   * needs to see on the dashboard: phase, pot, board size, how many
+   * are still in, and whose turn it is. Built from the *public* hand
+   * view, so no hole cards (and never the deck) can leak through it.
+   */
+  function liveHandSummary(tableId: string): Record<string, unknown> | null {
+    const hand = gameStates.getHand(tableId);
+    if (!hand) return null;
+    const view = publicHandView(hand);
+    return {
+      phase: view.phase,
+      handNumber: view.handNumber,
+      pot: view.pot,
+      boardCards: view.board.length,
+      playersActive: view.players.filter((player) => !player.folded).length,
+      playersAllIn: view.players.filter((player) => player.allIn).length,
+      toActPlayerId: view.toActPlayerId,
+    };
+  }
+
+  /**
+   * ADMIN-01 — statuses whose tournaments have tables in play. A
+   * tournament has tables from STARTING on; COMPLETED/CANCELLED (and
+   * the pre-start statuses) have no live tables to show.
+   */
+  const LIVE_TOURNAMENT_STATUSES = new Set(['STARTING', 'IN_PROGRESS', 'PAUSED']);
   /**
    * LB-02 — one shared result store for the gateway (LB-01 records
    * results here) and the leaderboard routes below. Creating it here —
@@ -661,6 +735,159 @@ export function createAppServer(config: AppConfig): Server {
           department,
           departments,
           entries: filtered,
+        });
+        return;
+      }
+
+      // GET /api/admin/overview — ADMIN-01: everything the admin
+      // dashboard needs in one call: employee totals, who is online
+      // right now (distinct users behind the connected sockets),
+      // tournament counts by status, the most recent tournaments, the
+      // live tables of every tournament in play (seats + a hand
+      // summary with no hole cards), and the latest audit rows.
+      // Admin-only: anonymous → 401, player → 403.
+      if (req.method === 'GET' && url.pathname === '/api/admin/overview') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const allUsers = await users.listAll();
+        const onlineIds = onlineUserIds();
+        const onlineUsers: Array<Record<string, unknown>> = [];
+        for (const id of onlineIds) {
+          const user = await users.findById(id);
+          if (user) onlineUsers.push(toPublicProfile(user));
+        }
+        const allTournaments = await tournaments.listAll();
+        const byStatus: Record<string, number> = {};
+        let activeCount = 0;
+        let completedCount = 0;
+        for (const tournament of allTournaments) {
+          byStatus[tournament.status] = (byStatus[tournament.status] ?? 0) + 1;
+          if (LIVE_TOURNAMENT_STATUSES.has(tournament.status)) activeCount++;
+          if (tournament.status === 'COMPLETED') completedCount++;
+        }
+        const recentTournaments = [...allTournaments]
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+          .slice(0, 20);
+        const liveTables: Array<Record<string, unknown>> = [];
+        for (const tournament of allTournaments) {
+          if (!LIVE_TOURNAMENT_STATUSES.has(tournament.status)) continue;
+          const stored = await tables.listByTournament(tournament.id);
+          for (const table of stored) {
+            liveTables.push({
+              tournament: toPublicTournament(tournament),
+              table: await enrichTable(table),
+              hand: liveHandSummary(table.id),
+            });
+          }
+        }
+        const recent = await audit.list(20);
+        const recentAudit: Array<Record<string, unknown>> = [];
+        for (const entry of recent) recentAudit.push(await enrichAuditEntry(entry));
+        sendJson(res, 200, {
+          employees: {
+            total: allUsers.length,
+            active: allUsers.filter((user) => user.status === 'ACTIVE').length,
+            disabled: allUsers.filter((user) => user.status === 'DISABLED').length,
+          },
+          online: { count: onlineUsers.length, users: onlineUsers },
+          tournaments: {
+            total: allTournaments.length,
+            active: activeCount,
+            completed: completedCount,
+            byStatus,
+          },
+          recentTournaments: recentTournaments.map(toPublicTournament),
+          liveTables,
+          recentAudit,
+        });
+        return;
+      }
+
+      // GET /api/admin/audit-log — ADMIN-01: the game log, newest
+      // first, paginated (`?limit=` 1–100, default 20; `?offset=`,
+      // default 0). Each entry carries its actor's public profile
+      // (`null` for the `system` actor). Admin-only.
+      if (req.method === 'GET' && url.pathname === '/api/admin/audit-log') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const limitRaw = url.searchParams.get('limit');
+        const offsetRaw = url.searchParams.get('offset');
+        const limit = limitRaw === null ? 20 : Number(limitRaw);
+        const offset = offsetRaw === null ? 0 : Number(offsetRaw);
+        if (
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > 100 ||
+          !Number.isInteger(offset) ||
+          offset < 0
+        ) {
+          sendJson(res, 400, {
+            error: 'validation_error',
+            message: 'limit must be an integer between 1 and 100 and offset a non-negative integer',
+          });
+          return;
+        }
+        const entries = await audit.list(limit, offset);
+        const total = await audit.count();
+        const enriched: Array<Record<string, unknown>> = [];
+        for (const entry of entries) enriched.push(await enrichAuditEntry(entry));
+        sendJson(res, 200, { entries: enriched, total, limit, offset });
+        return;
+      }
+
+      // GET /api/admin/tournaments/:id/history — ADMIN-01: one
+      // tournament's history for the dashboard: the tournament, its
+      // final standings (empty + `completed: false` while it has not
+      // finished), its tables with seats, and the audit rows about
+      // this tournament, newest first. Admin-only; unknown id → 404.
+      const tournamentHistoryMatch =
+        req.method === 'GET' ? /^\/api\/admin\/tournaments\/([^/]+)\/history$/.exec(url.pathname) : null;
+      if (tournamentHistoryMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentHistoryMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        const rows = await results.listByTournament(tournament.id);
+        const profiles = await leaderboardProfiles(
+          users,
+          rows.map((row) => row.userId),
+        );
+        const storedTables = await tables.listByTournament(tournament.id);
+        const enrichedTables: Array<Record<string, unknown>> = [];
+        for (const table of storedTables) enrichedTables.push(await enrichTable(table));
+        const auditEntries = await audit.listByEntity('Tournament', tournament.id, 100);
+        const enrichedAudit: Array<Record<string, unknown>> = [];
+        for (const entry of auditEntries) enrichedAudit.push(await enrichAuditEntry(entry));
+        sendJson(res, 200, {
+          tournament: toPublicTournament(tournament),
+          completed: tournament.status === 'COMPLETED' && rows.length > 0,
+          entries: tournamentLeaderboard(rows, profiles),
+          tables: enrichedTables,
+          audit: enrichedAudit,
         });
         return;
       }
@@ -1340,8 +1567,10 @@ export function createAppServer(config: AppConfig): Server {
   });
 
   // WS-01 — Socket.IO gateway on the same HTTP server: JWT auth on
-  // connect, tournament/table rooms, `game:state` snapshot.
-  createGateway(server, {
+  // connect, tournament/table rooms, `game:state` snapshot. The
+  // returned server is kept (ADMIN-01) so the admin overview can count
+  // who is online right now.
+  gatewayIo = createGateway(server, {
     auth,
     users,
     tournaments,

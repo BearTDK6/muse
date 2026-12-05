@@ -142,12 +142,26 @@ export class PrismaAuditLogStore implements AuditLogStore {
     return toAuditEntry(row);
   }
 
-  async list(limit = 100): Promise<AuditLogEntry[]> {
+  async list(limit = 100, offset = 0): Promise<AuditLogEntry[]> {
     const rows = await this.db.auditLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      skip: offset,
+    });
+    return rows.map(toAuditEntry);
+  }
+
+  async listByEntity(entity: string, entityId: string, limit = 100): Promise<AuditLogEntry[]> {
+    const rows = await this.db.auditLog.findMany({
+      where: { entity, entityId },
       orderBy: { createdAt: 'desc' },
       take: limit,
     });
     return rows.map(toAuditEntry);
+  }
+
+  async count(): Promise<number> {
+    return this.db.auditLog.count();
   }
 }
 

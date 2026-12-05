@@ -20,6 +20,7 @@ const NAV_ITEMS = [
   { href: "/tournaments", label: "Tournaments" },
   { href: "/game-room", label: "Game Room" },
   { href: "/leaderboard", label: "Leaderboard" },
+  { href: "/admin", label: "Admin" },
   { href: "/profile", label: "Profile" },
 ] as const;
 

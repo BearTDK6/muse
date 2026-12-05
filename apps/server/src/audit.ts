@@ -32,7 +32,14 @@ export interface AuditLogInput {
 export interface AuditLogStore {
   write(input: AuditLogInput): Promise<AuditLogEntry>;
   /** Newest first. Used by tests and (later) the admin dashboard (ADMIN-01). */
-  list(limit?: number): Promise<AuditLogEntry[]>;
+  list(limit?: number, offset?: number): Promise<AuditLogEntry[]>;
+  /**
+   * ADMIN-01 — newest-first entries about one entity (e.g. every
+   * lifecycle event of one tournament, for its history page).
+   */
+  listByEntity(entity: string, entityId: string, limit?: number): Promise<AuditLogEntry[]>;
+  /** ADMIN-01 — total rows, for paginating the admin game log. */
+  count(): Promise<number>;
 }
 
 export class InMemoryAuditLogStore implements AuditLogStore {
@@ -52,7 +59,18 @@ export class InMemoryAuditLogStore implements AuditLogStore {
     return entry;
   }
 
-  async list(limit = 100): Promise<AuditLogEntry[]> {
-    return [...this.entries].reverse().slice(0, limit);
+  async list(limit = 100, offset = 0): Promise<AuditLogEntry[]> {
+    return [...this.entries].reverse().slice(offset, offset + limit);
+  }
+
+  async listByEntity(entity: string, entityId: string, limit = 100): Promise<AuditLogEntry[]> {
+    return this.entries
+      .filter((entry) => entry.entity === entity && entry.entityId === entityId)
+      .reverse()
+      .slice(0, limit);
+  }
+
+  async count(): Promise<number> {
+    return this.entries.length;
   }
 }
