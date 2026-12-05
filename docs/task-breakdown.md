@@ -147,7 +147,17 @@ created after each dev task lands, per the repo workflow.
 - Acceptance: disabled user gets a clear login error; admin actions are
   written to `audit_logs`.
 - Status: **dev-done** (commit `86e388f`, 2026-12-05 11:11 +07) — Issue
-  GitHub #7 (dev, đã đóng), QA issue #34 đang chờ QA.
+  GitHub #7 (dev, đã đóng); **qa-passed** (2026-12-05 11:18 +07, QA issue
+  #34 đã comment kết quả + đóng).
+- QA: clone `/home/hatch/qa-db-02` ở `main` `9a7afb0`: `npm ci` pass;
+  lint exit 0, typecheck exit 0, `db:validate` valid; `npm test` 59/59;
+  `prisma migrate deploy` sạch trên Postgres 16 trống
+  `pokerclub_qa_auth03`, re-deploy idempotent; live 28/28 check pass
+  (list + pagination, 403/401/400, disable → login 403
+  `account_disabled`, audit `user.disable` đúng detail
+  `previousStatus: ACTIVE`, re-enable → login 200 + audit
+  `user.enable`, self-disable 403, no-op không ghi audit); CI run
+  `47477175742` trên `9a7afb0` completed/success, cả 2 job xanh.
 - Dev: `GET /api/admin/users` (admin-only, `?limit=` 1–100/`?offset=`,
   full user shape incl. email/status, total) + `PATCH
   /api/admin/users/:id/status` (`ACTIVE`/`DISABLED`; đổi status ghi
