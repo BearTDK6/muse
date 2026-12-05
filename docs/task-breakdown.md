@@ -1093,9 +1093,9 @@ created after each dev task lands, per the repo workflow.
 
 ### ADMIN-01 — [Muse] Admin dashboard: stats + live tables + history
 - Status: **dev-done** (2026-12-05 22:03 +07) — Issue GitHub #25 (dev, đã
-  đóng); QA issue #54 đã tạo, đang chờ QA. Dev commit `TBD`, branch
-  `muse/admin-01-dashboard`, đã merge/push lên `main` (xác nhận
-  `git ls-remote`).
+  đóng); QA issue #54 đã tạo, đang chờ QA. Dev commit `cf6a7f8`, docs
+  commit `488330e`, branch `muse/admin-01-dashboard`, đã merge/push lên
+  `main` (xác nhận `git ls-remote`, `main` ở `488330e`).
 - Scope: totals (employees, online, active/completed tournaments),
   live table view, tournament history, game logs.
 - Acceptance: admin sees live tables and can open any finished
