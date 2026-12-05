@@ -675,6 +675,108 @@ export function createAppServer(config: AppConfig): Server {
         return;
       }
 
+      // POST /api/tournaments/:id/checkin — TRN-03: a registered player
+      // confirms they are playing. Only an active registration can check
+      // in (`REGISTERED` → `CHECKED_IN`, the "ready" state the waiting
+      // room shows): a player who never registered (or cancelled) gets
+      // 409 `not_registered`, and a second check-in gets 409
+      // `already_checked_in` with no state change. Check-in is open
+      // while the tournament is DRAFT, REGISTRATION or CHECK_IN; once
+      // STARTING (or later) → 409 `checkin_closed`. 200 with the
+      // checked-in registration + the caller's public profile.
+      const tournamentCheckinMatch =
+        req.method === 'POST' ? /^\/api\/tournaments\/([^/]+)\/checkin$/.exec(url.pathname) : null;
+      if (tournamentCheckinMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentCheckinMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (
+          tournament.status !== 'DRAFT' &&
+          tournament.status !== 'REGISTRATION' &&
+          tournament.status !== 'CHECK_IN'
+        ) {
+          sendJson(res, 409, {
+            error: 'checkin_closed',
+            message: 'Check-in is closed for this tournament',
+          });
+          return;
+        }
+        const result = await registrations.checkIn(tournament.id, caller.id);
+        if (!result.ok) {
+          if (result.reason === 'not_registered') {
+            sendJson(res, 409, {
+              error: 'not_registered',
+              message: 'Only registered players can check in',
+            });
+          } else {
+            sendJson(res, 409, {
+              error: 'already_checked_in',
+              message: 'You have already checked in',
+            });
+          }
+          return;
+        }
+        sendJson(res, 200, {
+          ...toPublicRegistration(result.registration),
+          user: toPublicProfile(caller),
+        });
+        return;
+      }
+
+      // GET /api/tournaments/:id/waiting-room — TRN-03: everything the
+      // waiting-room screen needs in one call: the tournament (incl.
+      // settings + `startsAt`), the participant list with ready state
+      // (`REGISTERED` = not ready, `CHECKED_IN` = ready), counts, and
+      // `serverTime` — the server clock at response time. The countdown
+      // runs on server time: the client derives its clock offset from
+      // `serverTime` instead of trusting the browser clock, so a wrong
+      // client clock cannot shift the countdown. `startsAt` may be
+      // `null` (no start time set yet) — then there is no countdown.
+      // Any authenticated user; unknown id → 404.
+      const tournamentWaitingRoomMatch =
+        req.method === 'GET' ? /^\/api\/tournaments\/([^/]+)\/waiting-room$/.exec(url.pathname) : null;
+      if (tournamentWaitingRoomMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentWaitingRoomMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        const active = await registrations.listActive(tournament.id);
+        const participants: Array<Record<string, unknown>> = [];
+        let checkedInCount = 0;
+        for (const registration of active) {
+          if (registration.status === 'CHECKED_IN') checkedInCount++;
+          const player = await users.findById(registration.userId);
+          participants.push({
+            ...toPublicRegistration(registration),
+            user: player ? toPublicProfile(player) : null,
+          });
+        }
+        sendJson(res, 200, {
+          tournament: toPublicTournament(tournament),
+          serverTime: new Date().toISOString(),
+          startsAt: tournament.startsAt ? tournament.startsAt.toISOString() : null,
+          participants,
+          registeredCount: active.length - checkedInCount,
+          checkedInCount,
+          total: active.length,
+          seatsLeft: Math.max(0, tournament.maxPlayers - active.length),
+        });
+        return;
+      }
+
       // GET /api/users/:id — AUTH-02: public profile of another player
       // (no email, no account status). Any authenticated user may read it.
       const userIdMatch = req.method === 'GET' ? /^\/api\/users\/([^/]+)$/.exec(url.pathname) : null;

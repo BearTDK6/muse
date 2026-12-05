@@ -200,6 +200,44 @@ Bearer <token>`. Any authenticated user. 200 `{ "registrations": [
 Cancelled registrations are not listed. Unknown id → 404;
 missing/invalid token → 401.
 
+### 1.6 Waiting room + check-in — implemented (TRN-03)
+
+Waiting-room shape: 200 `{ "tournament": <tournament>,
+"serverTime": "<ISO-8601>", "startsAt": "<ISO-8601|null>",
+"participants": [ <registration with public profile> ... ],
+"registeredCount": <n>, "checkedInCount": <n>, "total": <n>,
+"seatsLeft": <n> }`. `participants` are the active registrations
+(`REGISTERED` + `CHECKED_IN`), oldest first; a `CHECKED_IN`
+registration is "ready", a `REGISTERED` one is "not ready".
+`seatsLeft` is `maxPlayers - total` (never below 0). No migration was
+needed: check-in reuses the `TournamentRegistration` status enum from
+DB-01.
+
+**`POST /api/tournaments/:id/checkin`** — header `Authorization:
+Bearer <token>`. The caller checks themselves in: their active
+`REGISTERED` registration becomes `CHECKED_IN` (same row, no new
+registration). Only registered players can check in — a player with
+no active registration (never registered, or cancelled) → 409
+`{ "error": "not_registered" }` and no row is created. Checking in
+twice → 409 `{ "error": "already_checked_in" }` with no state
+change. Check-in is open while the tournament is `DRAFT`,
+`REGISTRATION` or `CHECK_IN`; once `STARTING` (or later) → 409
+`{ "error": "checkin_closed" }`. 200 with the checked-in
+registration + the caller's public profile. Unknown id → 404;
+missing/invalid token → 401.
+
+**`GET /api/tournaments/:id/waiting-room`** — header `Authorization:
+Bearer <token>`. Any authenticated user. 200 with the waiting-room
+shape above. The countdown shows **server time, not browser time**:
+`serverTime` is the server clock at response time, and the client
+derives its clock offset from it (`offset = serverTime - Date.now()`
+at fetch) and ticks `startsAt - (Date.now() + offset)` — so a wrong
+client clock cannot shift the countdown. `startsAt` may be `null`
+(no start time set yet) — then there is no countdown. Unknown id →
+404; missing/invalid token → 401. The web waiting-room screen lives
+at `/tournaments/:id` and renders this endpoint (participants, ready
+state, countdown, tournament settings, check-in / register buttons).
+
 ## 2. WebSocket events (Socket.IO)
 
 Connection flow: login → JWT → connect → validate JWT → join tournament

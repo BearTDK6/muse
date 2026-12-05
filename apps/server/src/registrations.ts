@@ -60,6 +60,16 @@ export type RegisterResult =
   | { ok: true; registration: RegistrationRecord }
   | { ok: false; reason: 'already_registered' | 'tournament_full' };
 
+/**
+ * TRN-03 — result of a check-in attempt. Only a player with an active
+ * registration (`REGISTERED`) may check in; a cancelled (or never
+ * created) registration is `not_registered`, and a second check-in is
+ * `already_checked_in` — neither changes any row.
+ */
+export type CheckInResult =
+  | { ok: true; registration: RegistrationRecord }
+  | { ok: false; reason: 'not_registered' | 'already_checked_in' };
+
 export interface RegistrationStore {
   /**
    * Register `userId` for `tournamentId`, enforcing one active
@@ -75,6 +85,14 @@ export interface RegistrationStore {
     userId: string,
     maxPlayers: number,
   ): Promise<RegisterResult>;
+  /**
+   * TRN-03 — check in `userId` for `tournamentId`: an active
+   * `REGISTERED` registration becomes `CHECKED_IN` (the "ready" state
+   * the waiting room shows). A player with no active registration
+   * cannot check in (`not_registered`); checking in twice is a
+   * conflict (`already_checked_in`) and changes nothing.
+   */
+  checkIn(tournamentId: string, userId: string): Promise<CheckInResult>;
   /** The caller's active registration, if any. */
   findActive(tournamentId: string, userId: string): Promise<RegistrationRecord | null>;
   /**
@@ -131,6 +149,14 @@ export class InMemoryRegistrationStore implements RegistrationStore {
     this.byId.set(registration.id, registration);
     this.byPair.set(this.key(tournamentId, userId), registration);
     return { ok: true, registration };
+  }
+
+  async checkIn(tournamentId: string, userId: string): Promise<CheckInResult> {
+    const record = await this.findActive(tournamentId, userId);
+    if (!record) return { ok: false, reason: 'not_registered' };
+    if (record.status === 'CHECKED_IN') return { ok: false, reason: 'already_checked_in' };
+    record.status = 'CHECKED_IN';
+    return { ok: true, registration: record };
   }
 
   async findActive(tournamentId: string, userId: string): Promise<RegistrationRecord | null> {

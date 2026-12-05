@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
 import type {
+  CheckInResult,
   RegisterResult,
   RegistrationRecord,
   RegistrationStatus,
@@ -265,6 +266,17 @@ export class PrismaRegistrationStore implements RegistrationStore {
       }
       throw err;
     }
+  }
+
+  async checkIn(tournamentId: string, userId: string): Promise<CheckInResult> {
+    const active = await this.findActive(tournamentId, userId);
+    if (!active) return { ok: false, reason: 'not_registered' };
+    if (active.status === 'CHECKED_IN') return { ok: false, reason: 'already_checked_in' };
+    const row = await this.db.tournamentRegistration.update({
+      where: { id: active.id },
+      data: { status: 'CHECKED_IN' },
+    });
+    return { ok: true, registration: toRegistrationRecord(row) };
   }
 
   async findActive(tournamentId: string, userId: string): Promise<RegistrationRecord | null> {
