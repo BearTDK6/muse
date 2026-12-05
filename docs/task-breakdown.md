@@ -960,10 +960,67 @@ created after each dev task lands, per the repo workflow.
 ## LB — Leaderboard (Week 5)
 
 ### LB-01 — [Muse] Tournament completion: champion + fixed points
+- Status: **dev-done** (dev commit `40499ac`, 2026-12-05 18:39 +07) —
+  Issue GitHub #23 (dev, đã đóng); QA issue #50 (đã tạo — đang chờ QA).
 - Scope: on last player standing, close tournament, record results once,
   award points via `pointsForRank`, tie-break by later elimination.
 - Acceptance: points match the PRD table; re-running completion changes
   nothing (idempotent).
+- Dev notes: `apps/server/src/results.ts` mới (pure `buildTournamentStandings`:
+  champion rank 1, các hạng còn lại theo thứ tự loại — loại sớm nhất hạng
+  tệ nhất, loại cuối cùng hạng 2; cùng hand tie-break theo chip lúc bắt
+  đầu hand — nhiều chip hơn = loại muộn hơn = hạng tốt hơn; với người bị
+  loại thì `contributed` chính bằng stack lúc bắt đầu hand; người bị loại
+  không có record (restart) nhận các hạng tệ nhất, dưới các record đã có,
+  theo user-id; `TournamentEliminationStore` + in-memory impl first-write-wins;
+  `TournamentResultStore.recordResults` idempotent — kết quả + `UserPoints`
+  cùng một bước nguyên tử, lần 2 trả `created: false` không ghi gì thêm;
+  `getUserPoints`). `tables.ts` thêm `TableStore.updateSeats` (+ Prisma
+  impl trong `db.ts`, một transaction); `db.ts` thêm
+  `PrismaTournamentResultStore` (results + points upsert trong một
+  `$transaction`, P2002 adopt kết quả đã có). `gateway.ts`: sau mỗi hand
+  completed (action path + turn-timeout path + lazy showdown trong
+  `start_hand`) chạy `onHandCompleted` — persist seat (chip cuối hand,
+  0 chip → inactive), ghi elimination + broadcast `game:player_eliminated`
+  (`finalRank` + `pointsEarned` tính ngay lúc loại), còn đúng 1 người có
+  chip thì `finalizeTournament`: status COMPLETED, `recordResults`, audit
+  `tournament.complete` (actor `system`), broadcast `tournament:completed`
+  + `leaderboard:updated`, clear live hand + turn timer; `game:start_hand`
+  trên tournament đã xong → `tournament_completed`, và khi `startNextHand`
+  báo `not_enough_players` thì thử finalize lại (retry khi hook hoàn thành
+  hand bị lỗi seat write). Seat write lỗi được log + bỏ qua — game không
+  bao giờ chặn vì persistence. `server.ts`/`index.ts` nối `results`/
+  `eliminations`/`audit` vào gateway (production dùng Prisma result store,
+  elimination vẫn in-memory — xem `results.ts`). Không cần migration
+  (`TournamentResult`/`UserPoints` đã có từ DB-03). `docs/api-contract.md`
+  §2 thêm mục LB-01 (events, ranking, tie-break, idempotency) + cập nhật
+  bảng event (`game:player_eliminated`, `tournament:completed`,
+  `leaderboard:updated`) và `game:start_hand` (`tournament_completed`).
+  Test mới `apps/server/test/lb-01.test.ts` (7 test: ranking, tie-break
+  cùng hand, fallback unrecorded, recordResults idempotent + points,
+  elimination dedupe, gateway chơi 3 người 200 chip tới khi đóng tournament
+  — đúng 1 `tournament:completed`, ranks 1/2/3, points 100/80/65,
+  champion 600 chip, seats + results + points + audit, start_hand sau đó
+  → `tournament_completed`); `npm test` 235/235; lint 0 errors (1 warning
+  `<img>` cũ ở `PokerTable.tsx`); typecheck pass; `db:validate` valid.
+  Live dev trên server thật + Postgres 16 trống `pokerclub_dev_lb01`
+  (script `/home/hatch/live-dev-lb01.sh` + `/home/hatch/live-dev-lb01.mjs`,
+  secret ngẫu nhiên qua env caller): 34/34 check WS + 28/28 check shell
+  pass (migrate deploy sạch 5 migration, không migration mới; 7 hand chơi
+  tới khi đóng; DB đúng 3 `TournamentResult` ranks 1/2/3 points 100/80/65,
+  champion 600 chip, 3 `UserPoints` tổng 245, audit `tournament.complete`
+  x1, seat champion 600 active + 2 seat 0 inactive, tổng chip bảo toàn 600);
+  `next build` pass, `next start` trả `/game-room` 200.
+  Bẫy: (1) `tournament:completed` đếm 4 lần vì listener gắn trên cả 4
+  socket trong room — chỉ đếm event tournament-level trên 1 socket.
+  (2) `psql` in boolean là `true`, không phải `t` — assert theo `true`.
+  (3) Role `poker` trong Postgres có mật khẩu từ lần chạy trước, không khớp
+  PGPASSWORD mới — phải `ALTER ROLE poker PASSWORD` lại trước khi chạy
+  live script. **Chưa xong:** tournament nhiều bàn chưa thể tới last
+  player standing — merge ENG-04 chưa được nối vào gateway, mỗi bàn kẹt
+  ở 1 người thắng (`not_enough_players`); đó là follow-up LB-01b, ghi
+  trong checkpoint, làm ở lần chạy sau.
+- QA: issue QA #50 đã tạo — đang chờ QA.
 
 ### LB-02 — [Muse] Leaderboard UI: tournament + global, filters
 - Scope: current-tournament / monthly / all-time tabs, filters by

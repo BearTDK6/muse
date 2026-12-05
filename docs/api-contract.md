@@ -418,7 +418,11 @@ stacks, blinds from the tournament, dealer seat from the table); while
 a hand is live it is rejected (`hand_in_progress`); after a hand
 finishes (`showdown` / `hand-completed`) it advances to the next hand
 (button moves, 0-chip players are eliminated by the engine) and deals
-again. Too few players with chips → `not_enough_players`.
+again. Too few players with chips → `not_enough_players`. On a
+completed tournament it is rejected with `tournament_completed`
+(LB-01); when the table is down to one player and that player is the
+last one standing in the whole tournament, the tournament is closed
+first and the answer is `tournament_completed` instead.
 
 `game:action` submits one betting action: `action` is `fold` / `check` /
 `call` / `bet` / `raise` / `all-in`; `amount` is the raise-to total for
@@ -627,6 +631,76 @@ Client → server:
   own store, so `chat:mute` keeps working even when the message store
   is dead.
 
+### LB-01 — tournament completion: champion + fixed points
+
+When a hand completes (action path, turn-timeout path, or the lazy
+`showdown` completion inside `game:start_hand`), the gateway persists
+the result before the next hand is dealt:
+
+- Seats take the hand's final chips (`TableSeat.chipBalance`), and
+  players at 0 chips go inactive (`isActive: false`) — they are out
+  of the tournament. The next hand's players still come from the
+  engine state, so a seat write that fails is logged and skipped
+  rather than blocking the game; the next hand completion (or the
+  next `game:start_hand`) retries the completion check.
+- Each player the engine eliminated in this hand is recorded in
+  elimination order and announced to the whole tournament room:
+
+```json
+{
+  "tableId": "uuid", "tournamentId": "uuid", "userId": "uuid",
+  "handNumber": 1, "finalRank": 3, "pointsEarned": 65,
+  "serverTime": "2026-12-05T07:00:00.000Z"
+}
+```
+
+`finalRank` is known at elimination time: survivors + position among
+this hand's eliminations, most chips at hand start first. (For an
+eliminated player, chips at hand start equal their total contribution
+this hand — they put everything in and won nothing back.)
+
+When exactly one player still has chips anywhere in the tournament,
+it closes: status COMPLETED, one `TournamentResult` row per player,
+the `UserPoints` aggregates move in the same atomic step (one Prisma
+transaction), an audit row (`tournament.complete`, actor `system`),
+and the tournament room hears `tournament:completed` +
+`leaderboard:updated`:
+
+```json
+{
+  "tournamentId": "uuid", "championId": "uuid",
+  "results": [{ "userId": "uuid", "finalRank": 1, "finalChips": 60000,
+                "pointsEarned": 100 }],
+  "serverTime": "2026-12-05T07:00:00.000Z"
+}
+```
+
+Ranking (PRD §Module 05, "ưu tiên vị trí bị loại muộn hơn"): the
+champion is rank 1; every other player is ranked by elimination order
+— first eliminated is last, last eliminated is rank 2. Players
+eliminated in the same hand tie-break by chips at the start of that
+hand (more chips = eliminated later = better rank). Points follow the
+fixed PRD table (1st 100, 2nd 80, 3rd 65, 4th 55, 5–6th 45, 7–10th 30,
+11–15th 20, 16–20th 10) via the engine's `pointsForRank`, and are only
+awarded after the tournament is Completed.
+
+Idempotency (PRD §8.3 "Không cập nhật kết quả tournament nhiều
+lần"): recording checks for existing results first, so re-running
+completion changes nothing — no second result row, no second points
+award. `game:start_hand` on a completed tournament is rejected with
+`tournament_completed`. A server restart mid-tournament loses the
+in-memory elimination order (as it loses the live hands); completion
+still ranks correctly — players whose seat is inactive but who have
+no elimination record take the worst ranks, below the recorded
+eliminations, in user-id order.
+
+Multi-table note: a tournament with several tables can only reach a
+single last player standing once tables merge between hands (ENG-04
+engine, gateway wiring pending as the LB-01 follow-up). Until then,
+completion runs end to end for single-table tournaments; a
+multi-table tournament stalls with one winner per table
+(`game:start_hand` answers `not_enough_players`).
+
 ### WS-01 — `game:state` snapshot
 
 ```json
@@ -668,12 +742,13 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | `game:hand_completed` | Hand result — WS-02 (early win or showdown finish; at a showdown `winnerId` is null and `payouts` carry the winners) |
 | `game:player_disconnected` | A seated player dropped; grace window (`disconnectedAt`, `graceEndsAt`) — WS-03 |
 | `game:player_reconnected` | A dropped player resumed their session — WS-03 |
-| `game:player_eliminated` | Player eliminated |
+| `game:player_eliminated` | A player hit 0 chips (`{ tableId, tournamentId, userId, handNumber, finalRank, pointsEarned, serverTime }`) — LB-01 |
 | `game:table_balanced` | Table redistribution |
+| `tournament:completed` | Tournament closed (`{ tournamentId, championId, results: [{ userId, finalRank, finalChips, pointsEarned }], serverTime }`) — LB-01 |
 | `chat:new_message` | New chat message — CHAT-01 (table or tournament scope; see §2) |
 | `chat:history` | Recent chat history on join — CHAT-01 (`{ scope, scopeId, messages, serverTime }`) |
 | `chat:muted` | A user was muted/unmuted in a room — CHAT-02 (`{ scope, scopeId, userId, muted, mutedUntil, serverTime }`) |
-| `leaderboard:updated` | Ranking update |
+| `leaderboard:updated` | Ranking update (`{ tournamentId, results, serverTime }`) — LB-01 |
 
 ## 3. State visibility
 
