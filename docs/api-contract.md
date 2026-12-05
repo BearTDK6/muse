@@ -350,16 +350,76 @@ Before `begin` the clock reports `started: false`, level 1,
 
 ## 2. WebSocket events (Socket.IO)
 
+**WS-01 implemented (2026-12-05):** the Socket.IO gateway runs on the
+same HTTP server as the REST API (`apps/server/src/gateway.ts`, attached
+in `createAppServer`). Auth, rooms and the `game:state` snapshot below
+are live; `game:action` (WS-02), `game:reconnect` (WS-03) and `chat:*`
+(CHAT-01) are not yet handled — the gateway only registers the events
+listed under "WS-01" for now.
+
 Connection flow: login → JWT → connect → validate JWT → join tournament
 room → join table room → receive game state snapshot.
 
-### Client → Server
+### WS-01 — connection auth
+
+The client sends its login JWT as `auth: { token }` on connect (an
+`Authorization: Bearer <token>` header is also accepted). A missing,
+malformed, expired or wrongly-signed token is rejected in the
+connection middleware: the client sees `connect_error` with message
+`unauthorized` and never reaches a room.
+
+### WS-01 — rooms and permissions (PRD §10)
+
+| Room | Who may join |
+| --- | --- |
+| `tournament:<id>` | a registered player of that tournament, or an admin |
+| `table:<id>` | a player seated at that table (`isActive` seat), or an admin (spectator — not a hand player, so no hole cards) |
+
+Joining a table also joins the table's tournament room.
+
+### WS-01 — events
+
+Client → server:
+
+| Event | Payload | Server answer |
+| --- | --- | --- |
+| `tournament:join` | `{ tournamentId }` | ack `{ ok: true, tournamentId }` |
+| `game:join_table` | `{ tableId }` | ack `{ ok: true, tableId }` + `game:state` snapshot to that socket only |
+| `game:leave_table` | `{ tableId }` | ack `{ ok: true, tableId }` |
+
+Ack protocol: every handler takes an optional ack callback. With an
+ack, the server answers `{ ok: true, ... }` or
+`{ ok: false, error: <code>, message: <...> }`. Without an ack, a
+failure is also emitted as `gateway:error` (`{ error, message }`).
+Error codes: `invalid_payload`, `tournament_not_found`,
+`not_registered`, `table_not_found`, `not_seated`.
+
+### WS-01 — `game:state` snapshot
+
+```json
+{
+  "table": { "id": "uuid", "tournamentId": "uuid", "tableNumber": 1,
+             "status": "WAITING", "dealerSeatNumber": 2,
+             "seats": [{ "userId": "uuid", "seatNumber": 1,
+                         "chipBalance": 10000, "isActive": true,
+                         "dealerButton": false }], "createdAt": "…" },
+  "hand": { "...public hand view…", "holeCards": [{ "rank": 14, "suit": "spades" }, { "rank": 13, "suit": "diamonds" }] },
+  "serverTime": "2026-12-05T07:00:00.000Z"
+}
+```
+
+`hand` is the engine's `privateHandView` for the requesting player
+(their own hole cards, everyone else's hidden behind `hasHoleCards`)
+and is `null` when no hand is in progress at the table. The deck
+never leaves the server. CORS is open (`origin: true`) for now — the
+JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
+
+### Client → Server (planned)
 
 | Event | Description |
 | --- | --- |
 | `tournament:register` | Register for a tournament |
 | `tournament:checkin` | Check in |
-| `game:join_table` | Join a table |
 | `game:action` | Submit a game action (with idempotency key) |
 | `game:reconnect` | Reconnect and request a state snapshot |
 | `chat:send` | Send a message |

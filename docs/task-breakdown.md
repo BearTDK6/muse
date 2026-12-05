@@ -645,10 +645,42 @@ created after each dev task lands, per the repo workflow.
 ## WS — Realtime gameplay (Week 4)
 
 ### WS-01 — [Muse] Socket.IO gateway: auth + rooms + game state snapshot
+- Status: **dev-done** (dev commit `3bc6d3a`, QA 2026-12-05) —
+  Issue GitHub #17 (dev, đã đóng); QA issue #TBD (đang chờ QA).
 - Scope: JWT validation on connect, tournament/table rooms, `game:state`
   with private/public split (hole cards owner-only, deck never sent).
 - Acceptance: unauthenticated socket is rejected; a player receives only
   their own hole cards in the snapshot.
+- Dev notes: `socket.io` 4.8.4 (server) + `socket.io-client` 4.8.4 (dev,
+  cho test). `apps/server/src/gateway.ts` mới: `createGateway` gắn vào
+  cùng HTTP server trong `createAppServer`; middleware verify JWT từ
+  `auth.token` hoặc header Bearer, sai/thiếu/hết hạn → `connect_error`
+  `unauthorized`; rooms `tournament:<id>` (player đã đăng ký hoặc admin)
+  và `table:<id>` (ghế `isActive` hoặc admin spectator — không phải
+  player nên `holeCards` null); `game:join_table` join cả 2 room rồi chỉ
+  gửi `game:state` cho socket đó; ack `{ok:true}` / `{ok:false, error}`
+  (`invalid_payload`/`tournament_not_found`/`not_registered`/
+  `table_not_found`/`not_seated`), không ack thì lỗi emit `gateway:error`.
+  `apps/server/src/game-state.ts` mới: `GameStateStore` in-memory (1 hand
+  live/bàn, seam cho WS-02/WS-03) + `buildGameStateSnapshot` (table public
+  + hand `privateHandView` của người xem, `null` khi chưa có hand; deck
+  không bao giờ rời server). `TableStore.findById` mới (InMemory +
+  Prisma). Không cần migration, không cần live DB cho gateway (chỉ thêm
+  method đọc). `docs/api-contract.md` §2 cập nhật (auth/rooms/snapshot/
+  ack/error codes; CORS mở `origin: true` — follow-up QA-03).
+  Test mới `ws-01.test.ts` (6 test qua stack HTTP+WS thật với
+  socket.io-client); `npm test` 187/187; lint/typecheck pass;
+  `db:validate` valid. Live dev trên server thật + Postgres 16 trống
+  `pokerclub_live_ws01` (script `/home/hatch/live-ws01.mjs`): 12/12 check
+  pass (create/register/start qua REST, 1 bàn 2 ghế, socket không token
+  và token sai đều `unauthorized`, join_table ack ok + snapshot đúng bàn,
+  `hand` null, không có key `deck`). Bẫy: (1) VM reset làm mất role
+  `poker` trong Postgres — tạo lại role + DB, start cluster `main`.
+  (2) Login đầu tạo user PLAYER nên live phải `UPDATE "User" SET
+  role='ADMIN'` rồi login lại mới có token admin. (3) `pkill -f` match
+  luôn shell chứa chuỗi lệnh — kill server live bằng `fuser -k <port>/tcp`.
+  (4) `db:validate` không có `DATABASE_URL` thì P1012 — không phải lỗi
+  schema, chạy lại với URL dummy thì valid.
 
 ### WS-02 — [Muse] Realtime action broadcast + idempotency
 - Scope: `game:action` → validate → `game:action_updated` broadcast,
