@@ -107,7 +107,7 @@ created after each dev task lands, per the repo workflow.
   `GET /api/users/me`.
 - Acceptance: whitelisted email logs in; non-whitelisted email is
   rejected; `GET /api/users/me` requires a valid token.
-- Status: dev-done — commit pending; `POST /api/auth/login` (whitelist
+- Status: dev-done — commit `687f222`; `POST /api/auth/login` (whitelist
   check, JWT HS256 via node:crypto, find-or-create user) + `GET
   /api/users/me` (Bearer required) live; 9 test AUTH-01 mới, `npm test`
   50/50, lint/typecheck pass; live smoke trên Postgres 16 trống
