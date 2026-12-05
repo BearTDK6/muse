@@ -1,15 +1,16 @@
 # Backend API Contract
 
 Source: PRD §9 (Realtime WebSocket Design) and §11 (API Specification).
-Status: **specification only, except §1.1–§1.8** — the server skeleton
+Status: **specification only, except §1.1–§1.9** — the server skeleton
 (`apps/server`) serves `GET /health` plus the AUTH-01 endpoints
 (`POST /api/auth/login`, `GET /api/users/me`), the AUTH-02 endpoints
 (`PATCH /api/users/me`, `GET /api/users/:id`), the AUTH-03 admin
 endpoints (`GET /api/admin/users`, `PATCH /api/admin/users/:id/status`),
 the TRN-01 tournament endpoints, the TRN-02 registration endpoints,
 the TRN-03 check-in / waiting-room endpoints, the TRN-04 start /
-tables endpoints and the TRN-05 blind-clock / pause / resume / cancel
-endpoints.
+tables endpoints, the TRN-05 blind-clock / pause / resume / cancel
+endpoints, and the LB-02 leaderboard endpoints
+(`GET /api/tournaments/:id/leaderboard`, `GET /api/leaderboard/global`).
 Each remaining endpoint/event below is a small issue in
 `docs/task-breakdown.md` (API-* / WS-*).
 
@@ -347,6 +348,49 @@ running and `null` while paused (the end is frozen — use the frozen
 `levelRemainingMs` instead), not started, or on the last level.
 Before `begin` the clock reports `started: false`, level 1,
 `elapsedMs: 0`. Unknown id → 404; missing/invalid token → 401.
+
+### 1.9 Leaderboard — implemented (LB-02)
+
+The leaderboard page (PRD §5.3 Screen 5: Current Tournament / Monthly
+/ All Time tabs, filters by tournament, month, department) reads two
+endpoints. Both need a valid Bearer <redacted> any authenticated user may
+call them; the board is public to players, not admin-only.
+
+**`GET /api/tournaments/:id/leaderboard`** — this tournament's final
+standings (LB-01 result rows, best rank first), each entry enriched
+with the player's display name (`"Alice (ali)"`, same rule as chat),
+avatar and department. 200
+`{ "tournament": <tournament>, "completed": <bool>, "entries": [{ "rank",
+"userId", "displayName", "avatarUrl", "department", "totalPoints",
+"tournaments": 1, "wins", "top3Finishes", "bestRank" }] }`. The rank
+here is the recorded `finalRank`, so it always matches the rank the
+player was given at completion time. A tournament that has not
+completed yet has no results: `completed: false` and an empty `entries`
+list — live chip standings are not a leaderboard, so the page says so
+instead of showing them as final. Unknown id → 404
+`{ "error": "not_found" }`; missing/invalid token → 401.
+
+**`GET /api/leaderboard/global`** — the global board, aggregated across
+every completed tournament ("All Time Ranking" tab). `?month=YYYY-MM`
+narrows to the tournaments that completed in that month ("Monthly
+Ranking" tab — a result counts for the month of its `createdAt`, which
+is the completion time, LB-01); `?department=X` keeps only players of
+that department (case-insensitive exact match). Both filters combine.
+200
+`{ "scope": "all-time" | "monthly", "month": <"YYYY-MM" | null>,
+"department": <string | null>, "departments": [<every department on
+the unfiltered board, alphabetical>], "entries": [{ "rank", "userId",
+"displayName", "avatarUrl", "department", "totalPoints",
+"tournaments", "wins", "top3Finishes", "bestRank" }] }`. Aggregation
+sums `pointsEarned` across the counted tournaments (`UserPoints`
+cannot answer a monthly board — it carries no dates); the order is
+deterministic — total points desc, then wins desc, then top-3
+finishes desc, then user id asc — and rank is the position in that
+order (1, 2, 3, … — no shared ranks). `departments` is computed before
+the department filter, so the filter dropdown keeps every option.
+An invalid month (`?month=2026-13`, `2026-1`, …) → 400
+`{ "error": "validation_error" }`; missing/invalid token → 401. No
+migration: the boards read the LB-01 `TournamentResult` rows.
 
 ## 2. WebSocket events (Socket.IO)
 
