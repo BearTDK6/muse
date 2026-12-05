@@ -375,10 +375,10 @@ created after each dev task lands, per the repo workflow.
   Live script QA mới: `/home/hatch/live-qa-trn04.sh`.
 
 ### TRN-05 — [Muse] Blind clock + pause/resume/cancel (admin)
-- Status: **dev-done** (2026-12-05 12:52 +07) — Issue GitHub #12 (dev,
-  đang mở); QA issue chưa tạo (sẽ tạo sau khi comment/đóng #12). Dev
-  commit `1b5c015`, branch `muse/trn-05-blind-clock`, đã merge/push lên
-  `main` (xác nhận `git ls-remote`, `main` ở `1b5c015`).
+- Status: **qa-passed** (2026-12-05 12:59 +07) — Issue GitHub #12 (dev, đã
+  đóng); QA issue #39 đã comment kết quả + đóng. Dev commit `1b5c015`,
+  branch `muse/trn-05-blind-clock`, đã merge/push lên `main` (xác nhận
+  `git ls-remote`, `main` ở `1b5c015`).
 - Scope: server-side blind timer from `blindLevelAt`, admin
   start/pause/resume/cancel endpoints, tournament status transitions.
 - Acceptance: blind level advances on server time while paused it does
@@ -427,6 +427,29 @@ created after each dev task lands, per the repo workflow.
   chạy đầu 45/51 fail giả với 000; đã fix bằng `PORT="$PORT"` trong
   lệnh start server. Chưa có nút Begin/Pause/Resume/Cancel trên web —
   follow-up cho WS-04/ADMIN-01.
+- QA: **ĐẠT** (2026-12-05 12:59 +07, issue #39, clone đã được phép
+  `/home/hatch/qa-db-02` ở `main` `2e79131`): `npm ci` pass; lint exit 0,
+  typecheck exit 0, `db:validate` valid (cần `DATABASE_URL` trong env —
+  thiếu thì lỗi P1012, không phải lỗi schema); `npm test` 98/98; `prisma
+  migrate deploy` sạch trên Postgres 16 trống `pokerclub_qa_trn05`
+  (DB-01+DB-02+DB-03+TRN-04+TRN-05), re-deploy idempotent; live 59/59
+  check pass (clock chưa begin → level 1/elapsed 0, begin 200 →
+  IN_PROGRESS + neo đồng hồ, begin lần 2 → 409
+  `tournament_not_beginable`, pause/resume trước begin → 409 đúng mã,
+  level 1 → 2 sau 65s với `blindInterval`=1 (blinds 100/200), pause →
+  elapsed/remaining đóng băng y hệt sau 3s, `levelEndsAt` null khi
+  pause, resume → `pausedDurationMs` ≥ 3000 + `pausedAt` null, cancel
+  DRAFT + IN_PROGRESS → 200, cancel lần 2 → 409
+  `tournament_not_cancellable`, player 403/anon 401/lạ 404 cả 4
+  endpoint admin, clock đọc được bởi player, anon 401/lạ 404, DB đúng
+  1 row audit mỗi begin/pause/resume + 2 cancel với `previousStatus`
+  DRAFT/IN_PROGRESS đúng, resume audit có `pausedMs` ≥ 3000,
+  `blindClockStartedAt` persist); server smoke `/health` 200, route lạ
+  404; CI run `47486079064` trên `2e79131` completed/success, cả 2 job
+  xanh. Live script QA mới: `/home/hatch/live-qa-trn05.sh` (secret qua
+  env caller). Bẫy: 2 server thừa từ lần dev TRN-05 còn chiếm port
+  3105 — đã kill trước khi chạy QA; `git pull` lần đầu lỗi SSH vì thiếu
+  `GIT_SSH_COMMAND` qua proxy (đã pull lại với biến đó).
 
 ## ENG — Poker game engine (Week 3)
 
