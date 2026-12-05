@@ -683,8 +683,8 @@ created after each dev task lands, per the repo workflow.
   schema, chạy lại với URL dummy thì valid.
 
 ### WS-02 — [Muse] Realtime action broadcast + idempotency
-- Status: **dev-done** (2026-12-05 15:38 +07, dev commit `6d1c7d4`) —
-  Issue GitHub #18 (dev, đang mở); QA issue chưa tạo.
+- Status: **qa-passed** (dev commit `6d1c7d4`, QA 2026-12-05 15:47 +07, issue QA #45 đã comment + đóng) —
+  Issue GitHub #18 (dev, đã đóng); QA issue #45 (đã đóng).
 - Scope: `game:action` → validate → `game:action_updated` broadcast,
   idempotency key prevents double-processing.
 - Acceptance: replaying the same action key changes nothing; all table
