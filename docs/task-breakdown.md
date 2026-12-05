@@ -667,7 +667,7 @@ created after each dev task lands, per the repo workflow.
   không bao giờ rời server). `TableStore.findById` mới (InMemory +
   Prisma). Không cần migration, không cần live DB cho gateway (chỉ thêm
   method đọc). `docs/api-contract.md` §2 cập nhật (auth/rooms/snapshot/
-  ack/error codes; CORS mở `origin: true` — follow-up QA-03).
+  ack/error codes; CORS mở `origin: true` — follow-up QA-03, issue #58).
   Test mới `ws-01.test.ts` (6 test qua stack HTTP+WS thật với
   socket.io-client); `npm test` 187/187; lint/typecheck pass;
   `db:validate` valid. Live dev trên server thật + Postgres 16 trống
@@ -1250,8 +1250,9 @@ created after each dev task lands, per the repo workflow.
   Playwright trên VM) — QA kiểm render UI nếu cần.
 
 ### QA-03 — [Muse] Security review: auth, WS, anti-cheat checks
-- Status: **dev-done** (dev commit TBD, issue QA TBD) —
-  Issue GitHub #28 (dev, đã đóng); QA issue TBD (đã tạo).
+- Status: **dev-done** (dev commit `7a6ba40`, docs `4065f21` đã push
+  lên `main`, xác nhận `git ls-remote`, `main` ở `4065f21`) —
+  Issue GitHub #28 (dev, đã đóng); QA issue #57 (đã tạo) — đang chờ QA.
 - Scope: role guards on admin endpoints, WS room permission checks,
   no deck/chip mutation from client, audit log coverage.
 - Acceptance: checklist from PRD §10 passes; findings filed as issues.
@@ -1318,5 +1319,5 @@ created after each dev task lands, per the repo workflow.
   `chat.unmute` (gateway best-effort như row completion). Test
   `admin-01.test.ts` cập nhật expectation history audit (thêm
   `tournament.create` — hành vi mới đúng).
-- Follow-up issues đã tạo: CORS `origin: true` (TBD) và production
-  hardening TLS/JWT_SECRET (TBD).
+- Follow-up issues đã tạo: CORS `origin: true` (#58) và production
+  hardening TLS/JWT_SECRET (#59).
