@@ -533,11 +533,52 @@ created after each dev task lands, per the repo workflow.
   (pots đã implemented).
 
 ### ENG-03 — [Muse] Hand state machine + showdown
+- Status: **dev-done** (dev commit `b1788d3`, 2026-12-05 13:44 +07) —
+  Issue GitHub #15 (dev, đang mở); QA issue chưa tạo.
 - Scope: `WAITING → PRE_FLOP → FLOP → TURN → RIVER → SHOWDOWN →
   HAND_COMPLETED → NEXT_HAND`, showdown via `bestHandFrom7`, early win
   when all others fold.
 - Acceptance: a full hand plays through all streets; a single remaining
   player wins immediately without board reveal.
+- Dev: `packages/poker-engine/src/hand.ts` mới (thuần, không dependency):
+  `createHand`/`dealHand`/`createWaitingHand` (xào bài CSPRNG, chia 2 lá
+  mỗi người theo chiều kim đồng hồ từ sau button, blind qua
+  `createBettingRound`), `applyHandAction` (ủy quyền validate cho
+  `betting.ts`, `BettingError` lậu thì state không đổi; xong street thì
+  chia board street sau — burn 1 lá, flop 3 / turn 1 / river 1 — qua
+  `advanceStreet`, chạy board khi mọi người all-in, thắng sớm khi chỉ
+  còn 1 người chưa fold và không chia thêm board), `runShowdown` (đánh
+  giá `bestHandFrom7` từng người chưa fold, trao pot bằng `awardPots`,
+  thứ tự reveal: aggressor cuối ở river trước, rồi chiều kim đồng hồ từ
+  sau button — theo dõi bằng `lastAggressorId`, all-in call không tính
+  là aggression), `completeHand` (SHOWDOWN → HAND_COMPLETED),
+  `startNextHand` (HAND_COMPLETED → NEXT_HAND: button tiến tới ghế còn
+  chip, người 0 chip bị loại, < 2 người còn lại thì lỗi
+  `not_enough_players`), `publicHandView`/`privateHandView` (deck không
+  bao giờ rời server, hole cards chỉ cho chủ sở hữu),
+  `verifyHandConservation`, `HandError` với mã ổn định
+  (`invalid_phase`, `not_enough_players`, `duplicate_player`,
+  `invalid_chips`, `invalid_blinds`, `invalid_dealer`, `invalid_deck`,
+  `hand_not_started`). Test mới `hand.test.ts` (18 test: deal/blind/
+  UTG, full hand qua mọi street tới showdown + complete, thắng sớm
+  pre-flop và flop không chia thêm board, AA thắng KK, split royal
+  flush trên board, side pot short all-in thắng main + side pot cho
+  người kế, all-in pre-flop chạy board, cả 2 all-in trên blind, action
+  lậu không đổi state, action sau khi hand xong, reveal order theo
+  aggressor river, next hand (button tiến, loại người 0 chip),
+  startNextHand < 2 người, views ẩn deck/hole cards, conservation);
+  `npm test` 158/158; lint/typecheck pass; `db:validate` valid (cần
+  `DATABASE_URL` trong env — thiếu thì P1012, không phải lỗi schema).
+  Không cần migration, không cần live DB (engine thuần).
+  `docs/poker-engine-spec.md` §3/§4 cập nhật (hand state machine +
+  showdown đã implemented). Bẫy: (1) heads-up theo ENG-01: button =
+  BB, SB hành động đầu — test ban đầu giả định button hành động đầu
+  nên 9 test fail, đã sửa thứ tự action theo đúng engine hiện có.
+  (2) `dealHand` phải tự chạy board khi round pre-flop đã complete
+  ngay lúc tạo (cả 2 all-in trên blind) — nếu không hand kẹt ở pre-flop
+  không ai hành động được. (3) `lastAction` của betting round không
+  phân biệt được all-in call với all-in raise nên reveal order phải
+  theo dõi aggressor riêng trong hand state.
 
 ### ENG-04 — [Muse] Action timer + auto Check/Fold + elimination
 - Scope: 20s timer per turn, auto Check if legal else Fold, elimination
