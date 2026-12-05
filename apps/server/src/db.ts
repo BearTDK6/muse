@@ -1,5 +1,12 @@
 import { PrismaClient } from '@prisma/client';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
+import type {
+  TournamentCreateInput,
+  TournamentPatch,
+  TournamentRecord,
+  TournamentStatus,
+  TournamentStore,
+} from './tournaments.ts';
 import type { ProfilePatch, UserRecord, UserRole, UserStatus, UserStore } from './users.ts';
 import { normalizeEmail } from './auth.ts';
 
@@ -110,6 +117,108 @@ export class PrismaAuditLogStore implements AuditLogStore {
     });
     return rows.map(toAuditEntry);
   }
+}
+
+/**
+ * TRN-01 — Prisma-backed `TournamentStore` (production wiring).
+ * The `Tournament` table already exists from DB-01, so no migration is
+ * needed for this task; `status` starts at the Prisma default DRAFT.
+ */
+export class PrismaTournamentStore implements TournamentStore {
+  private db: PrismaClient;
+
+  constructor(db: PrismaClient = getPrismaClient()) {
+    this.db = db;
+  }
+
+  async create(input: TournamentCreateInput): Promise<TournamentRecord> {
+    const row = await this.db.tournament.create({
+      data: {
+        name: input.name,
+        description: input.description,
+        maxPlayers: input.maxPlayers,
+        startingChips: input.startingChips,
+        smallBlind: input.smallBlind,
+        bigBlind: input.bigBlind,
+        blindInterval: input.blindInterval,
+        startsAt: input.startsAt,
+        createdById: input.createdById,
+      },
+    });
+    return toTournamentRecord(row);
+  }
+
+  async findById(id: string): Promise<TournamentRecord | null> {
+    const row = await this.db.tournament.findUnique({ where: { id } });
+    return row ? toTournamentRecord(row) : null;
+  }
+
+  async listAll(): Promise<TournamentRecord[]> {
+    const rows = await this.db.tournament.findMany({ orderBy: { createdAt: 'asc' } });
+    return rows.map(toTournamentRecord);
+  }
+
+  async update(id: string, patch: TournamentPatch): Promise<TournamentRecord | null> {
+    try {
+      const row = await this.db.tournament.update({
+        where: { id },
+        data: {
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.description !== undefined ? { description: patch.description } : {}),
+          ...(patch.maxPlayers !== undefined ? { maxPlayers: patch.maxPlayers } : {}),
+          ...(patch.startingChips !== undefined ? { startingChips: patch.startingChips } : {}),
+          ...(patch.smallBlind !== undefined ? { smallBlind: patch.smallBlind } : {}),
+          ...(patch.bigBlind !== undefined ? { bigBlind: patch.bigBlind } : {}),
+          ...(patch.blindInterval !== undefined ? { blindInterval: patch.blindInterval } : {}),
+          ...(patch.startsAt !== undefined ? { startsAt: patch.startsAt } : {}),
+        },
+      });
+      return toTournamentRecord(row);
+    } catch {
+      return null;
+    }
+  }
+
+  async updateStatus(id: string, status: TournamentStatus): Promise<TournamentRecord | null> {
+    try {
+      const row = await this.db.tournament.update({ where: { id }, data: { status } });
+      return toTournamentRecord(row);
+    } catch {
+      return null;
+    }
+  }
+}
+
+type TournamentRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  status: TournamentStatus;
+  maxPlayers: number;
+  startingChips: number;
+  smallBlind: number;
+  bigBlind: number;
+  blindInterval: number;
+  startsAt: Date | null;
+  createdById: string;
+  createdAt: Date;
+};
+
+function toTournamentRecord(row: TournamentRow): TournamentRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    status: row.status,
+    maxPlayers: row.maxPlayers,
+    startingChips: row.startingChips,
+    smallBlind: row.smallBlind,
+    bigBlind: row.bigBlind,
+    blindInterval: row.blindInterval,
+    startsAt: row.startsAt,
+    createdById: row.createdById,
+    createdAt: row.createdAt,
+  };
 }
 
 type AuditLogRow = {

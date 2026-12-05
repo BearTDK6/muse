@@ -2,6 +2,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import {
+  toPublicTournament,
+  validateTournamentCreate,
+  validateTournamentPatch,
+  type TournamentStore,
+} from './tournaments.ts';
+import {
   deriveFullName,
   toPublicProfile,
   toPublicUser,
@@ -24,6 +30,8 @@ export interface AppConfig {
   users: UserStore;
   /** AUTH-03 — admin actions (disable/enable) are written to the audit log. */
   audit: AuditLogStore;
+  /** TRN-01 — admin tournament CRUD. */
+  tournaments: TournamentStore;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -34,6 +42,8 @@ const MAX_DEPARTMENT_LENGTH = 100;
 const MAX_AVATAR_URL_LENGTH = 2048;
 const MAX_ADMIN_LIST_LIMIT = 100;
 const DEFAULT_ADMIN_LIST_LIMIT = 100;
+const MAX_TOURNAMENT_LIST_LIMIT = 100;
+const DEFAULT_TOURNAMENT_LIST_LIMIT = 100;
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -160,7 +170,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function createAppServer(config: AppConfig): Server {
-  const { auth, users, audit } = config;
+  const { auth, users, audit, tournaments } = config;
 
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -382,6 +392,153 @@ export function createAppServer(config: AppConfig): Server {
           detail: { previousStatus, newStatus: status },
         });
         sendJson(res, 200, toPublicUser(updated));
+        return;
+      }
+
+      // POST /api/tournaments — TRN-01: admin creates a tournament.
+      // Omitted config fields fall back to the PRD §Module 02 defaults
+      // (max 20 players, 10,000 chips, blinds 50/100, 10-min levels).
+      // Created in status DRAFT; `createdById` is the calling admin.
+      if (req.method === 'POST' && url.pathname === '/api/tournaments') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const validated = validateTournamentCreate(body);
+        if (!validated.ok) {
+          sendJson(res, 400, { error: 'validation_error', message: validated.message });
+          return;
+        }
+        const created = await tournaments.create({ ...validated.input, createdById: caller.id });
+        sendJson(res, 201, toPublicTournament(created));
+        return;
+      }
+
+      // GET /api/tournaments — TRN-01: paginated list, oldest first.
+      // Any authenticated user may list tournaments (players need it to
+      // browse and register in TRN-02).
+      if (req.method === 'GET' && url.pathname === '/api/tournaments') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const limitRaw = url.searchParams.get('limit');
+        const offsetRaw = url.searchParams.get('offset');
+        const limit = limitRaw === null ? DEFAULT_TOURNAMENT_LIST_LIMIT : Number(limitRaw);
+        const offset = offsetRaw === null ? 0 : Number(offsetRaw);
+        if (
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > MAX_TOURNAMENT_LIST_LIMIT ||
+          !Number.isInteger(offset) ||
+          offset < 0
+        ) {
+          sendJson(res, 400, {
+            error: 'validation_error',
+            message: 'limit must be an integer between 1 and 100 and offset a non-negative integer',
+          });
+          return;
+        }
+        const all = await tournaments.listAll();
+        const page = all.slice(offset, offset + limit);
+        sendJson(res, 200, { tournaments: page.map(toPublicTournament), total: all.length });
+        return;
+      }
+
+      // GET /api/tournaments/:id — TRN-01: one tournament, any
+      // authenticated user; unknown id → 404.
+      const tournamentIdMatch =
+        req.method === 'GET' ? /^\/api\/tournaments\/([^/]+)$/.exec(url.pathname) : null;
+      if (tournamentIdMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentIdMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        sendJson(res, 200, toPublicTournament(tournament));
+        return;
+      }
+
+      // PATCH /api/tournaments/:id — TRN-01: admin edits a DRAFT
+      // tournament. `status` is not patchable here: it moves only through
+      // the lifecycle endpoints (TRN-04 start, TRN-05 pause/cancel).
+      // Editing a non-DRAFT tournament → 409 `tournament_not_editable`.
+      const tournamentPatchMatch =
+        req.method === 'PATCH' ? /^\/api\/tournaments\/([^/]+)$/.exec(url.pathname) : null;
+      if (tournamentPatchMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const tournament = await tournaments.findById(tournamentPatchMatch[1]!);
+        if (!tournament) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        if (tournament.status !== 'DRAFT') {
+          sendJson(res, 409, {
+            error: 'tournament_not_editable',
+            message: 'Only a DRAFT tournament can be edited',
+          });
+          return;
+        }
+        const validated = validateTournamentPatch(body, tournament);
+        if (!validated.ok) {
+          sendJson(res, 400, { error: 'validation_error', message: validated.message });
+          return;
+        }
+        const updated = await tournaments.update(tournament.id, validated.patch);
+        if (!updated) {
+          sendJson(res, 404, { error: 'not_found', message: 'Tournament not found' });
+          return;
+        }
+        sendJson(res, 200, toPublicTournament(updated));
         return;
       }
 

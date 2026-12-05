@@ -108,6 +108,55 @@ bootstrap-admin endpoint yet — the first admin is created directly in
 the database (`UPDATE users SET role='ADMIN' ...`); ADMIN-01 may add a
 proper flow.
 
+### 1.4 Tournaments — implemented (TRN-01)
+
+Tournament shape: 200/201 `{ "id", "name", "description", "status",
+"maxPlayers", "startingChips", "smallBlind", "bigBlind",
+"blindInterval", "startsAt", "createdById", "createdAt" }`
+(`startsAt`/`createdAt` ISO-8601; `description`/`startsAt` may be
+`null`). `status` is one of `DRAFT`, `REGISTRATION`, `CHECK_IN`,
+`STARTING`, `IN_PROGRESS`, `PAUSED`, `COMPLETED`, `CANCELLED`. No
+migration was needed: the `Tournament` table already exists from DB-01.
+
+**`POST /api/tournaments`** — header `Authorization: Bearer <token>`
+of an ADMIN user. Body `{ "name" }` plus any of `{ "description",
+"maxPlayers", "startingChips", "smallBlind", "bigBlind",
+"blindInterval", "startsAt" }`. Omitted fields use the PRD §Module 02
+defaults: `maxPlayers` 20, `startingChips` 10000, `smallBlind` 50,
+`bigBlind` 100, `blindInterval` 10 (minutes). 201 with the created
+tournament in status `DRAFT`; `createdById` is the calling admin.
+Validation (400 `{ "error": "validation_error" }`): `name` non-empty,
+≤ 100 chars; `description` ≤ 1000 chars; `maxPlayers` an integer 2–20;
+`startingChips` an integer 1–1000000; `smallBlind`/`bigBlind` integers
+1–100000 with `bigBlind >= smallBlind`; `blindInterval` an integer
+1–120; `startsAt` a valid ISO-8601 date string or `null`.
+Missing/invalid token → 401; non-admin → 403 `{ "error": "forbidden" }`.
+
+**`GET /api/tournaments`** — header `Authorization: Bearer <token>`.
+Any authenticated user may list tournaments (players need it to browse
+and register in TRN-02). Query `?limit=` (1–100, default 100) and
+`?offset=` (≥ 0, default 0). 200 `{ "tournaments": [ ... ],
+"total": <n> }`, oldest first. Missing/invalid token → 401; invalid
+pagination → 400 `{ "error": "validation_error" }`.
+
+**`GET /api/tournaments/:id`** — header `Authorization: Bearer
+<token>`. Any authenticated user. 200 with the tournament; unknown id
+→ 404 `{ "error": "not_found" }`; missing/invalid token → 401.
+
+**`PATCH /api/tournaments/:id`** — header `Authorization: Bearer
+<token>` of an ADMIN user, body any subset of `{ "name",
+"description", "maxPlayers", "startingChips", "smallBlind", "bigBlind",
+"blindInterval", "startsAt" }` (`null` clears `description` /
+`startsAt`; an absent key leaves it unchanged). 200 with the updated
+tournament. Only a `DRAFT` tournament can be edited — otherwise 409
+`{ "error": "tournament_not_editable" }`. `status` is not patchable
+here (it moves only through the lifecycle endpoints, TRN-04 start and
+TRN-05 pause/cancel) and a `status` field in the body is ignored, as
+are `id`, `createdById` and `createdAt`. Validation runs on the merged
+values, so e.g. raising `smallBlind` above the current `bigBlind` is
+rejected. At least one updatable field must be present. Non-admin →
+403; unknown id → 404; invalid values → 400.
+
 ## 2. WebSocket events (Socket.IO)
 
 Connection flow: login → JWT → connect → validate JWT → join tournament

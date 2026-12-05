@@ -3,6 +3,7 @@ import test from 'node:test';
 import { InMemoryAuditLogStore } from '../src/audit.ts';
 import { parseAllowedEmails } from '../src/auth.ts';
 import { createAppServer } from '../src/server.ts';
+import { InMemoryTournamentStore } from '../src/tournaments.ts';
 import { InMemoryUserStore } from '../src/users.ts';
 
 // AUTH-03 acceptance (HTTP half — the live half runs against a real
@@ -23,6 +24,7 @@ async function startTestServer() {
     },
     users,
     audit,
+    tournaments: new InMemoryTournamentStore(),
   });
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const address = server.address();
