@@ -18,10 +18,15 @@ import {
 import { Server as SocketServer, type Socket } from 'socket.io';
 import { bearerToken, verifyJwt, type AuthConfig, type JwtPayload } from './auth.ts';
 import {
+  CHAT_MESSAGE_MAX_LENGTH,
   chatDisplayName,
   cleanChatText,
+  InMemoryChatMuteStore,
+  InMemoryChatRateLimiter,
   InMemoryChatStore,
   isChatScope,
+  type ChatMuteStore,
+  type ChatRateLimiter,
   type ChatScope,
   type ChatStore,
 } from './chat.ts';
@@ -154,10 +159,32 @@ import { deriveFullName, type UserStore } from './users.ts';
  * - History: joining a room also sends `chat:history` (recent
  *   messages, oldest first) to the joining socket only, so a player
  *   who joins late still sees what was said.
- * - Blank text (or text over the transport bound) is rejected as
- *   `invalid_payload`; unknown scopes/rooms and unseated/unregistered
- *   senders are rejected with the usual room codes. Mute, rate limit,
- *   the product length limit and sanitization are CHAT-02.
+ * - Blank text is rejected as `invalid_payload`; text over the
+ *   500-char product limit as `message_too_long`; unknown
+ *   scopes/rooms and unseated/unregistered senders are rejected with
+ *   the usual room codes. Control characters are stripped before the
+ *   message is stored (CHAT-02 sanitization).
+ *
+ * CHAT-02 — chat moderation (see `chat.ts`):
+ * - `chat:mute` (`{ scope, scopeId, userId, muted, durationMs? }`,
+ *   admin only) mutes/unmutes one user in one room; a mute lasts
+ *   until unmuted or `durationMs` elapses (max 24h). The room hears
+ *   `chat:muted` (`{ scope, scopeId, userId, muted, mutedUntil }`).
+ *   A muted user sending in that room gets `muted` and nothing is
+ *   broadcast; the mute is per-room, so table and tournament chat
+ *   are moderated independently.
+ * - Per-user rate limit: 10 accepted messages per 10s sliding window
+ *   (both scopes share one budget). A burst past that is rejected
+ *   with `rate_limited` (ack carries `retryAfterMs`); rejected
+ *   messages never consume budget.
+ * - Isolation (PRD: "chat server lỗi, người chơi vẫn tiếp tục được
+ *   ván Poker"): the chat path is fallible by design — a chat store
+ *   that throws answers `chat_unavailable` on `chat:send`, history
+ *   failures never break a join, and the game handlers
+ *   (`game:start_hand`, `game:action`, …) never touch the chat
+ *   store, so killing chat leaves the game running. `chat:mute`
+ *   keeps working too: mutes live in their own store, not the
+ *   message store.
  */
 
 export interface GatewayDeps {
@@ -174,6 +201,10 @@ export interface GatewayDeps {
   reconnect?: ReconnectStore;
   /** Chat messages + history; defaults to a fresh in-memory store. */
   chat?: ChatStore;
+  /** Admin mutes; defaults to a fresh in-memory store. */
+  chatMutes?: ChatMuteStore;
+  /** Per-user chat rate limit; defaults to a fresh in-memory limiter. */
+  chatRateLimiter?: ChatRateLimiter;
   /** Grace period after a disconnect (ms). Defaults to `RECONNECT_GRACE_MS` (60s). */
   reconnectGraceMs?: number;
   /** Turn length (ms). Defaults to `TURN_TIMEOUT_MS` (20s). */
@@ -236,6 +267,9 @@ const ACTION_TYPES: readonly BettingActionType[] = [
 /** Hand phases in which betting is live (an action can be applied). */
 const BETTING_PHASES: readonly string[] = ['pre-flop', 'flop', 'turn', 'river'];
 
+/** CHAT-02 — longest a `chat:mute` may last (24h; longer mutes are rejected). */
+const MAX_MUTE_DURATION_MS = 24 * 60 * 60 * 1000;
+
 function isEngineError(error: unknown): error is BettingError | HandError {
   return error instanceof BettingError || error instanceof HandError;
 }
@@ -271,6 +305,8 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   const idempotency = deps.idempotency ?? new InMemoryIdempotencyStore();
   const reconnects = deps.reconnect ?? new InMemoryReconnectStore();
   const chat = deps.chat ?? new InMemoryChatStore();
+  const chatMutes = deps.chatMutes ?? new InMemoryChatMuteStore();
+  const chatRateLimiter = deps.chatRateLimiter ?? new InMemoryChatRateLimiter();
   const reconnectGraceMs = deps.reconnectGraceMs ?? RECONNECT_GRACE_MS;
   const turnTimeoutMs = deps.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   const runAtTable = createTableLocks();
@@ -282,14 +318,23 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     cors: { origin: true, credentials: true },
   });
 
-  /** CHAT-01 — send the recent history of one chat room to one socket. */
+  /**
+   * CHAT-02 — chat is isolated from the game path: a chat store that
+   * throws must never break a join/reconnect (history is best-effort)
+   * or a game action. History failures are swallowed here; `chat:send`
+   * / `chat:mute` answer `chat_unavailable` instead.
+   */
   function emitChatHistory(socket: GatewaySocket, scope: ChatScope, scopeId: string): void {
-    socket.emit('chat:history', {
-      scope,
-      scopeId,
-      messages: chat.history(scope, scopeId),
-      serverTime: new Date().toISOString(),
-    });
+    try {
+      socket.emit('chat:history', {
+        scope,
+        scopeId,
+        messages: chat.history(scope, scopeId),
+        serverTime: new Date().toISOString(),
+      });
+    } catch {
+      // History is best-effort: the join already succeeded.
+    }
   }
   /** Broadcast a hand update to the whole table room (public view only). */
   function broadcastActionUpdated(
@@ -562,6 +607,13 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     // table. The ack carries the stored message, so the sender can
     // render it immediately (the broadcast reaches them too, and the
     // UI dedupes by message id).
+    //
+    // CHAT-02 — moderation, in order: mute (`muted`), then the
+    // per-user rate limit (`rate_limited`, ack carries `retryAfterMs`),
+    // then store + broadcast. A muted or throttled message is never
+    // stored and never broadcast, and never consumes rate budget. The
+    // store + broadcast are wrapped so a chat failure answers
+    // `chat_unavailable` instead of breaking the socket or the game.
     socket.on('chat:send', async (payload: unknown, ack: unknown) => {
       if (!isRecord(payload)) {
         fail(socket, ack, 'invalid_payload', 'chat:send requires { scope, scopeId, text }');
@@ -573,8 +625,17 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         return;
       }
       const scopeId = stringField(payload, 'scopeId');
-      const text = cleanChatText(payload['text']);
-      if (!scopeId || text === null) {
+      const cleaned = cleanChatText(payload['text']);
+      if (!scopeId || !cleaned.ok) {
+        if (!cleaned.ok && cleaned.error === 'message_too_long') {
+          fail(
+            socket,
+            ack,
+            'message_too_long',
+            `chat messages are at most ${CHAT_MESSAGE_MAX_LENGTH} characters`,
+          );
+          return;
+        }
         fail(
           socket,
           ack,
@@ -583,6 +644,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         );
         return;
       }
+      const text = cleaned.text;
       let roomId: string;
       if (scope === 'table') {
         const table = await tables.findById(scopeId);
@@ -611,17 +673,119 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         }
         roomId = tournamentRoomId(scopeId);
       }
-      const sender = await users.findById(userId);
-      const message = chat.add({
-        scope,
-        scopeId,
-        userId,
-        displayName: sender ? chatDisplayName(sender) : deriveFullName(socket.data.email),
-        avatarUrl: sender?.avatarUrl ?? null,
-        text,
-      });
-      io.to(roomId).emit('chat:new_message', { ...message, serverTime: message.createdAt });
-      ok(ack, { message });
+      if (chatMutes.isMuted(scope, scopeId, userId)) {
+        fail(socket, ack, 'muted', 'you are muted in this chat');
+        return;
+      }
+      const limit = chatRateLimiter.check(userId);
+      if (!limit.allowed) {
+        if (isAck(ack)) {
+          ack({
+            ok: false,
+            error: 'rate_limited',
+            message: `slow down — try again in ${Math.ceil(limit.retryAfterMs / 1000)}s`,
+            retryAfterMs: limit.retryAfterMs,
+          });
+        } else {
+          socket.emit('gateway:error', { error: 'rate_limited', message: 'slow down — try again shortly' });
+        }
+        return;
+      }
+      try {
+        const sender = await users.findById(userId);
+        const message = chat.add({
+          scope,
+          scopeId,
+          userId,
+          displayName: sender ? chatDisplayName(sender) : deriveFullName(socket.data.email),
+          avatarUrl: sender?.avatarUrl ?? null,
+          text,
+        });
+        chatRateLimiter.record(userId);
+        io.to(roomId).emit('chat:new_message', { ...message, serverTime: message.createdAt });
+        ok(ack, { message });
+      } catch {
+        fail(socket, ack, 'chat_unavailable', 'chat is temporarily unavailable — the game is unaffected');
+      }
+    });
+
+    // CHAT-02 — admin mute/unmute for one room. Only admins may mute;
+    // the target must be a real user. `muted: true` mutes (until
+    // unmuted, or `durationMs` later, at most 24h); `muted: false`
+    // lifts the mute. The room hears `chat:muted` so every client can
+    // update its mute state (and the muted user sees why they cannot
+    // send). A chat failure answers `chat_unavailable`, never breaks
+    // the game.
+    socket.on('chat:mute', async (payload: unknown, ack: unknown) => {
+      if (!isAdmin) {
+        fail(socket, ack, 'forbidden', 'only admins may mute players in chat');
+        return;
+      }
+      if (!isRecord(payload)) {
+        fail(socket, ack, 'invalid_payload', 'chat:mute requires { scope, scopeId, userId, muted }');
+        return;
+      }
+      const scope = payload['scope'];
+      if (!isChatScope(scope)) {
+        fail(socket, ack, 'invalid_payload', 'chat:mute requires scope "table" or "tournament"');
+        return;
+      }
+      const scopeId = stringField(payload, 'scopeId');
+      const targetUserId = stringField(payload, 'userId');
+      const muted = payload['muted'];
+      const rawDuration = payload['durationMs'];
+      const durationMs =
+        rawDuration === undefined
+          ? undefined
+          : typeof rawDuration === 'number' && Number.isInteger(rawDuration) && rawDuration > 0
+            ? rawDuration
+            : null;
+      if (!scopeId || !targetUserId || typeof muted !== 'boolean' || durationMs === null) {
+        fail(
+          socket,
+          ack,
+          'invalid_payload',
+          'chat:mute requires { scope, scopeId, userId, muted } with an optional positive integer durationMs',
+        );
+        return;
+      }
+      if (durationMs !== undefined && durationMs > MAX_MUTE_DURATION_MS) {
+        fail(socket, ack, 'invalid_payload', 'chat:mute durationMs is at most 24 hours');
+        return;
+      }
+      try {
+        if (scope === 'table') {
+          const table = await tables.findById(scopeId);
+          if (!table) {
+            fail(socket, ack, 'table_not_found', `table ${scopeId} does not exist`);
+            return;
+          }
+        } else {
+          const tournament = await tournaments.findById(scopeId);
+          if (!tournament) {
+            fail(socket, ack, 'tournament_not_found', `tournament ${scopeId} does not exist`);
+            return;
+          }
+        }
+        const target = await users.findById(targetUserId);
+        if (!target) {
+          fail(socket, ack, 'user_not_found', `user ${targetUserId} does not exist`);
+          return;
+        }
+        let mutedUntil: string | null;
+        if (muted) {
+          mutedUntil = chatMutes.mute(scope, scopeId, targetUserId, durationMs).mutedUntil;
+        } else {
+          chatMutes.unmute(scope, scopeId, targetUserId);
+          mutedUntil = null;
+        }
+        const serverTime = new Date().toISOString();
+        const roomId = scope === 'table' ? tableRoomId(scopeId) : tournamentRoomId(scopeId);
+        io.to(roomId).emit('chat:muted', { scope, scopeId, userId: targetUserId, muted, mutedUntil, serverTime });
+        ok(ack, { scope, scopeId, userId: targetUserId, muted, mutedUntil });
+      } catch {
+        fail(socket, ack, 'chat_unavailable', 'chat is temporarily unavailable — the game is unaffected');
+      }
     });
 
     // WS-03 — resume a dropped session: rejoin the table + tournament

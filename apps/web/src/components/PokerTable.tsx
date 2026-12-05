@@ -152,6 +152,10 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   const [chatDraft, setChatDraft] = useState('');
   const [chatError, setChatError] = useState<string | null>(null);
   const [chatSending, setChatSending] = useState(false);
+  // CHAT-02 — user ids muted in each room (from `chat:muted` events,
+  // or from a `muted` send rejection for the current user).
+  const [mutedTableUsers, setMutedTableUsers] = useState<ReadonlySet<string>>(new Set());
+  const [mutedTournamentUsers, setMutedTournamentUsers] = useState<ReadonlySet<string>>(new Set());
 
   const socketRef = useRef<Socket | null>(null);
   const joinedRef = useRef(false);
@@ -380,6 +384,27 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
       }
     });
 
+    // CHAT-02 — mute state for a room: keep the per-scope muted sets
+    // in sync so admins see Mute/Unmute correctly and a muted player
+    // sees the input disabled.
+    socket.on('chat:muted', (payload: unknown) => {
+      const data = payload as {
+        scope: string;
+        userId: string;
+        muted: boolean;
+        mutedUntil: string | null;
+      };
+      if (!data || typeof data !== 'object' || typeof data.userId !== 'string') return;
+      const apply = (prev: ReadonlySet<string>) => {
+        const next = new Set(prev);
+        if (data.muted) next.add(data.userId);
+        else next.delete(data.userId);
+        return next;
+      };
+      if (data.scope === 'table') setMutedTableUsers(apply);
+      else if (data.scope === 'tournament') setMutedTournamentUsers(apply);
+    });
+
     return () => {
       socket.disconnect();
       socketRef.current = null;
@@ -497,6 +522,10 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   // "Table", the whole tournament for "Tournament". The server trims the
   // text, snapshots the sender's name + avatar, and broadcasts it back
   // (the ack only confirms it was stored).
+  //
+  // CHAT-02 — a `muted` rejection marks the current user muted in that
+  // room (so the input disables); `rate_limited` / `message_too_long`
+  // surface the server's message, which carries the retry time.
   function sendChat() {
     const socket = socketRef.current;
     const text = chatDraft.trim();
@@ -516,11 +545,34 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
       }
       setChatSending(false);
       if (isAck(res) && !res.ok) {
+        if (res.error === 'muted' && myId) {
+          const addSelf = (prev: ReadonlySet<string>) => new Set(prev).add(myId);
+          if (chatTab === 'table') setMutedTableUsers(addSelf);
+          else setMutedTournamentUsers(addSelf);
+        }
         setChatError(res.message ?? res.error ?? 'Could not send the message');
       } else {
         setChatDraft('');
       }
     });
+  }
+
+  // CHAT-02 — admin mute/unmute for one sender in the open tab's room.
+  // The server broadcasts `chat:muted`, which updates the muted sets.
+  function toggleMute(userId: string) {
+    const socket = socketRef.current;
+    const scopeId = chatTab === 'table' ? tableId : snapshot?.table.tournamentId;
+    if (!socket || !scopeId) return;
+    const mutedSet = chatTab === 'table' ? mutedTableUsers : mutedTournamentUsers;
+    socket.emit(
+      'chat:mute',
+      { scope: chatTab, scopeId, userId, muted: !mutedSet.has(userId) },
+      (res: unknown) => {
+        if (isAck(res) && !res.ok) {
+          setChatError(res.message ?? res.error ?? 'Could not change the mute');
+        }
+      },
+    );
   }
 
   if (hasToken === null) {
@@ -573,6 +625,11 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   const orderedSeats = [...table.seats].sort((a, b) => a.seatNumber - b.seatNumber);
   // CHAT-01 — the messages of the open tab.
   const chatMessages = chatTab === 'table' ? tableChat : tournamentChat;
+  // CHAT-02 — a muted player sees the input disabled in that room
+  // (`isAdmin` is defined above, next to `canStartHand`).
+  const mutedInOpenTab = chatTab === 'table' ? mutedTableUsers : mutedTournamentUsers;
+  const amMuted = myId !== null && mutedInOpenTab.has(myId);
+  const CHAT_MAX_LENGTH = 500;
   if (mySeat !== null) {
     const myIndex = orderedSeats.findIndex((s) => s.userId === myId);
     if (myIndex > 0) {
@@ -989,11 +1046,30 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
                           minute: '2-digit',
                         })}
                       </span>
+                      {/* CHAT-02 — admins can mute/unmute other players in this room. */}
+                      {isAdmin && message.userId !== myId && (
+                        <button
+                          type="button"
+                          onClick={() => toggleMute(message.userId)}
+                          className="ml-2 rounded px-1 text-xs text-text-muted underline hover:text-text"
+                        >
+                          {(chatTab === 'table' ? mutedTableUsers : mutedTournamentUsers).has(
+                            message.userId,
+                          )
+                            ? 'Unmute'
+                            : 'Mute'}
+                        </button>
+                      )}
                       <span className="block break-words">{message.text}</span>
                     </span>
                   </li>
                 ))}
               </ul>
+            )}
+            {amMuted && (
+              <p className="mt-2 text-sm text-danger">
+                You are muted in this chat — an admin can unmute you.
+              </p>
             )}
             <div className="mt-3 flex gap-2">
               <label className="sr-only" htmlFor="chat-input">
@@ -1003,24 +1079,36 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
                 id="chat-input"
                 type="text"
                 value={chatDraft}
-                maxLength={2000}
+                maxLength={CHAT_MAX_LENGTH}
                 onChange={(e) => setChatDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') sendChat();
                 }}
-                placeholder={chatTab === 'table' ? 'Message the table…' : 'Message the tournament…'}
+                placeholder={
+                  amMuted
+                    ? 'You are muted in this chat'
+                    : chatTab === 'table'
+                      ? 'Message the table…'
+                      : 'Message the tournament…'
+                }
                 aria-label={chatTab === 'table' ? 'Message the table' : 'Message the tournament'}
-                className="w-full min-w-0 flex-1 rounded-md border border-border bg-surface-raised px-3 py-2 text-sm"
+                disabled={amMuted}
+                className="w-full min-w-0 flex-1 rounded-md border border-border bg-surface-raised px-3 py-2 text-sm disabled:opacity-50"
               />
               <button
                 type="button"
-                disabled={chatDraft.trim().length === 0 || chatSending}
+                disabled={chatDraft.trim().length === 0 || chatSending || amMuted}
                 onClick={sendChat}
                 className="shrink-0 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
               >
                 {chatSending ? 'Sending…' : 'Send'}
               </button>
             </div>
+            {chatDraft.length > 0 && (
+              <p className="mt-1 text-right text-xs text-text-muted">
+                {chatDraft.length}/{CHAT_MAX_LENGTH}
+              </p>
+            )}
             {chatError !== null && <p className="mt-2 text-sm text-danger">{chatError}</p>}
           </section>
         </aside>

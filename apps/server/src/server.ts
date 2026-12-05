@@ -3,6 +3,7 @@ import { balanceTables } from '@company-poker-club/poker-engine';
 import type { AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import { computeBlindClock, toPublicBlindClock } from './blind-clock.ts';
+import type { ChatMuteStore, ChatRateLimiter, ChatStore } from './chat.ts';
 import { createGateway } from './gateway.ts';
 import { InMemoryGameStateStore, type GameStateStore } from './game-state.ts';
 import {
@@ -61,6 +62,15 @@ export interface AppConfig {
    */
   reconnectGraceMs?: number;
   turnTimeoutMs?: number;
+  /**
+   * CHAT-02 — chat moderation stores for the gateway (tests only):
+   * a fresh in-memory store/limiter is created when omitted. Tests
+   * inject a failing chat store to prove a dead chat path never
+   * blocks the game, and a clock-controlled limiter/mute store.
+   */
+  chat?: ChatStore;
+  chatMutes?: ChatMuteStore;
+  chatRateLimiter?: ChatRateLimiter;
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -1198,6 +1208,9 @@ export function createAppServer(config: AppConfig): Server {
     registrations,
     tables,
     gameStates,
+    chat: config.chat,
+    chatMutes: config.chatMutes,
+    chatRateLimiter: config.chatRateLimiter,
     reconnectGraceMs: config.reconnectGraceMs,
     turnTimeoutMs: config.turnTimeoutMs,
   });

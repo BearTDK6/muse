@@ -23,16 +23,40 @@ import { randomUUID } from 'node:crypto';
  * not part of CHAT-01.
  *
  * Length/sanitization/mute/rate-limit are CHAT-02, not here — except a
- * transport sanity bound (`MAX_CHAT_MESSAGE_LENGTH`): a message longer
- * than that is rejected as `invalid_payload` rather than broadcast.
- * Empty (blank) text is likewise rejected.
+ * transport sanity bound (`CHAT_MESSAGE_MAX_LENGTH`): a message longer
+ * than that is rejected as `message_too_long` rather than broadcast.
+ * Empty (blank) text is rejected as `invalid_payload`.
+ *
+ * CHAT-02 — moderation (PRD CHAT-06/07/08, docs/api-contract.md §2):
+ * - Product length limit: `CHAT_MESSAGE_MAX_LENGTH` (500 chars).
+ * - Sanitization: control characters are stripped before the message
+ *   is stored, so pasted terminal output / control sequences can never
+ *   reach another player's screen.
+ * - Per-user rate limit: `InMemoryChatRateLimiter` (10 messages per
+ *   10s sliding window per user, across both scopes).
+ * - Admin mute: `InMemoryChatMuteStore` — an admin mutes a user in
+ *   one room (`scope` + `scopeId`); a muted user cannot send in that
+ *   room until unmuted or the mute expires.
+ * - Isolation: the gateway treats the chat path as fallible — a chat
+ *   store that throws answers `chat_unavailable` on `chat:send`
+ *   and never breaks a join or a game action. Mutes live in their
+ *   own store, so `chat:mute` keeps working even when the message
+ *   store is dead.
  */
 
 /** How many messages of history a room keeps (and a join receives). */
 export const CHAT_HISTORY_LIMIT = 100;
 
-/** Transport sanity bound on one message (CHAT-02 owns the product limit). */
-export const MAX_CHAT_MESSAGE_LENGTH = 2000;
+/** Product length limit on one message (PRD CHAT-07). */
+export const CHAT_MESSAGE_MAX_LENGTH = 500;
+
+/** Back-compat alias for the CHAT-01 transport bound name. */
+export const MAX_CHAT_MESSAGE_LENGTH = CHAT_MESSAGE_MAX_LENGTH;
+
+/** Per-user rate limit: at most this many accepted messages … */
+export const CHAT_RATE_LIMIT_MAX_MESSAGES = 10;
+/** … inside this sliding window (ms). */
+export const CHAT_RATE_LIMIT_WINDOW_MS = 10_000;
 
 export type ChatScope = 'table' | 'tournament';
 
@@ -104,18 +128,176 @@ export function isChatScope(value: unknown): value is ChatScope {
 }
 
 /**
- * Clean the raw `text` of a `chat:send` payload: trim it, and return
- * `null` when it is not a string, is blank, or exceeds the transport
- * bound — all three are `invalid_payload` at the gateway.
+ * Strip control characters from chat text: C0 controls (except tab and
+ * newline, which are harmless in a message), DEL and C1 controls, and
+ * carriage returns (a pasted `\r\n` becomes a single `\n`). Emoji and
+ * all other printable characters pass through untouched.
  */
-export function cleanChatText(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const text = value.trim();
-  if (text.length === 0 || text.length > MAX_CHAT_MESSAGE_LENGTH) return null;
-  return text;
+export function sanitizeChatText(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\r]/g, '');
+}
+
+/** Result of cleaning a `chat:send` `text` field. */
+export type CleanChatTextResult =
+  | { ok: true; text: string }
+  | { ok: false; error: 'invalid_payload' | 'message_too_long' };
+
+/**
+ * Clean the raw `text` of a `chat:send` payload: trim it, strip
+ * control characters, and reject it when it is not a string, is blank
+ * after cleaning (`invalid_payload`), or exceeds the product length
+ * limit (`message_too_long`).
+ */
+export function cleanChatText(value: unknown): CleanChatTextResult {
+  if (typeof value !== 'string') return { ok: false, error: 'invalid_payload' };
+  const text = sanitizeChatText(value.trim());
+  if (text.length === 0) return { ok: false, error: 'invalid_payload' };
+  if (text.length > CHAT_MESSAGE_MAX_LENGTH) return { ok: false, error: 'message_too_long' };
+  return { ok: true, text };
 }
 
 /** "Alice (ali)" / "Alice" — the same display rule as the web client. */
 export function chatDisplayName(user: { fullName: string; nickname: string | null }): string {
   return user.nickname ? `${user.fullName} (${user.nickname})` : user.fullName;
+}
+
+export interface RateLimitCheck {
+  allowed: boolean;
+  /** Ms until the oldest message in the window ages out (0 when allowed). */
+  retryAfterMs: number;
+}
+
+export interface ChatRateLimiter {
+  /** Sliding-window check for one user; does NOT record anything. */
+  check(userId: string, nowMs?: number): RateLimitCheck;
+  /** Record one accepted message for the user (call only on success). */
+  record(userId: string, nowMs?: number): void;
+}
+
+/**
+ * Per-user anti-spam rate limit (PRD CHAT-08): at most
+ * `CHAT_RATE_LIMIT_MAX_MESSAGES` accepted messages per
+ * `CHAT_RATE_LIMIT_WINDOW_MS` sliding window, across both scopes —
+ * a burst in table chat also spends the tournament-chat budget, so a
+ * spammer cannot dodge the limit by switching tabs. Only accepted
+ * messages are recorded: a rejected message never consumes budget.
+ * `nowMs` is injectable so tests can move the clock instead of
+ * sleeping through the window.
+ */
+export class InMemoryChatRateLimiter implements ChatRateLimiter {
+  private readonly sentAtByUser = new Map<string, number[]>();
+  private readonly maxMessages: number;
+  private readonly windowMs: number;
+
+  constructor(
+    maxMessages: number = CHAT_RATE_LIMIT_MAX_MESSAGES,
+    windowMs: number = CHAT_RATE_LIMIT_WINDOW_MS,
+  ) {
+    this.maxMessages = maxMessages;
+    this.windowMs = windowMs;
+  }
+
+  check(userId: string, nowMs: number = Date.now()): RateLimitCheck {
+    const recent = this.recent(userId, nowMs);
+    if (recent.length < this.maxMessages) return { allowed: true, retryAfterMs: 0 };
+    return { allowed: false, retryAfterMs: recent[0]! + this.windowMs - nowMs };
+  }
+
+  record(userId: string, nowMs: number = Date.now()): void {
+    const recent = this.recent(userId, nowMs);
+    recent.push(nowMs);
+    this.sentAtByUser.set(userId, recent);
+  }
+
+  /** Timestamps inside the window, oldest first (expired ones pruned). */
+  private recent(userId: string, nowMs: number): number[] {
+    const list = this.sentAtByUser.get(userId) ?? [];
+    const cutoff = nowMs - this.windowMs;
+    const recent = list.filter((t) => t > cutoff);
+    if (recent.length !== list.length) this.sentAtByUser.set(userId, recent);
+    return recent;
+  }
+}
+
+export interface ChatMute {
+  scope: ChatScope;
+  scopeId: string;
+  userId: string;
+  /** ISO-8601 expiry, or null for an indefinite mute. */
+  mutedUntil: string | null;
+}
+
+export interface ChatMuteStore {
+  /** Mute a user in one room; `durationMs` null/omitted = indefinite. */
+  mute(scope: ChatScope, scopeId: string, userId: string, durationMs?: number | null, nowMs?: number): ChatMute;
+  /** Lift a mute; true when a mute existed. */
+  unmute(scope: ChatScope, scopeId: string, userId: string): boolean;
+  /** True when the user is currently muted in that room (expired mutes don't count). */
+  isMuted(scope: ChatScope, scopeId: string, userId: string, nowMs?: number): boolean;
+  /** The live mute, or null when there is none. */
+  find(scope: ChatScope, scopeId: string, userId: string, nowMs?: number): ChatMute | null;
+}
+
+/**
+ * Admin mute (PRD CHAT-06): a mute lives in exactly one room
+ * (`scope` + `scopeId`), so muting a spammer at one table never
+ * silences them in tournament chat, and vice versa. Mutes are
+ * in-memory like chat history; a restart clears them, same as the
+ * sockets they moderate. Expired mutes are treated as absent and
+ * pruned lazily on read.
+ */
+export class InMemoryChatMuteStore implements ChatMuteStore {
+  private readonly mutes = new Map<string, number | null>();
+
+  mute(
+    scope: ChatScope,
+    scopeId: string,
+    userId: string,
+    durationMs?: number | null,
+    nowMs: number = Date.now(),
+  ): ChatMute {
+    const mutedUntilMs =
+      durationMs === undefined || durationMs === null ? null : nowMs + durationMs;
+    this.mutes.set(muteKey(scope, scopeId, userId), mutedUntilMs);
+    return {
+      scope,
+      scopeId,
+      userId,
+      mutedUntil: mutedUntilMs === null ? null : new Date(mutedUntilMs).toISOString(),
+    };
+  }
+
+  unmute(scope: ChatScope, scopeId: string, userId: string): boolean {
+    return this.mutes.delete(muteKey(scope, scopeId, userId));
+  }
+
+  isMuted(scope: ChatScope, scopeId: string, userId: string, nowMs: number = Date.now()): boolean {
+    return this.find(scope, scopeId, userId, nowMs) !== null;
+  }
+
+  find(
+    scope: ChatScope,
+    scopeId: string,
+    userId: string,
+    nowMs: number = Date.now(),
+  ): ChatMute | null {
+    const key = muteKey(scope, scopeId, userId);
+    if (!this.mutes.has(key)) return null;
+    const mutedUntilMs = this.mutes.get(key)!;
+    if (mutedUntilMs !== null && mutedUntilMs <= nowMs) {
+      this.mutes.delete(key);
+      return null;
+    }
+    return {
+      scope,
+      scopeId,
+      userId,
+      mutedUntil: mutedUntilMs === null ? null : new Date(mutedUntilMs).toISOString(),
+    };
+  }
+}
+
+function muteKey(scope: ChatScope, scopeId: string, userId: string): string {
+  return `${scope}:${scopeId}:${userId}`;
 }

@@ -211,12 +211,14 @@ test('chat store: history is capped, oldest-first, and text is validated', () =>
   assert.equal(isChatScope('tournament'), true);
   assert.equal(isChatScope('room'), false);
   assert.equal(isChatScope(undefined), false);
-  assert.equal(cleanChatText('  hello  '), 'hello', 'text is trimmed');
-  assert.equal(cleanChatText('   '), null, 'blank text is invalid');
-  assert.equal(cleanChatText(''), null);
-  assert.equal(cleanChatText(42), null);
-  assert.equal(cleanChatText('x'.repeat(2001)), null, 'over the transport bound');
-  assert.equal(cleanChatText('x'.repeat(2000))?.length, 2000);
+  // CHAT-02 — cleanChatText now returns a result object; the product
+  // length limit is 500 (was the 2000-char transport bound in CHAT-01).
+  assert.deepEqual(cleanChatText('  hello  '), { ok: true, text: 'hello' }, 'text is trimmed');
+  assert.deepEqual(cleanChatText('   '), { ok: false, error: 'invalid_payload' }, 'blank text is invalid');
+  assert.deepEqual(cleanChatText(''), { ok: false, error: 'invalid_payload' });
+  assert.deepEqual(cleanChatText(42), { ok: false, error: 'invalid_payload' });
+  assert.deepEqual(cleanChatText('x'.repeat(501)), { ok: false, error: 'message_too_long' });
+  assert.equal((cleanChatText('x'.repeat(500)) as { ok: true; text: string }).text.length, 500);
   assert.equal(chatDisplayName({ fullName: 'Alice', nickname: 'ali' }), 'Alice (ali)');
   assert.equal(chatDisplayName({ fullName: 'Alice', nickname: null }), 'Alice');
 });
@@ -421,7 +423,7 @@ test('chat:send rejects bad scopes, bad rooms, outsiders and blank text', async 
       { payload: { scope: 'table', scopeId: a.tableId, text: '   ' }, error: 'invalid_payload' },
       { payload: { scope: 'table', scopeId: a.tableId, text: '' }, error: 'invalid_payload' },
       { payload: { scope: 'table', scopeId: a.tableId, text: 42 }, error: 'invalid_payload' },
-      { payload: { scope: 'table', scopeId: a.tableId, text: 'x'.repeat(2001) }, error: 'invalid_payload' },
+      { payload: { scope: 'table', scopeId: a.tableId, text: 'x'.repeat(501) }, error: 'message_too_long' },
       { payload: { scope: 'table', scopeId: 'no-such-table', text: 'x' }, error: 'table_not_found' },
       { payload: { scope: 'tournament', scopeId: 'no-such-tournament', text: 'x' }, error: 'tournament_not_found' },
     ];
