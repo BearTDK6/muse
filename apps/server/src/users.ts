@@ -24,6 +24,37 @@ export interface PublicUser {
   createdAt: string;
 }
 
+/**
+ * AUTH-02 — public profile: what other players may see (PRD §Module 01,
+ * screen 6 "Profile"). No email, no account status.
+ */
+export interface PublicProfile {
+  id: string;
+  fullName: string;
+  nickname: string | null;
+  avatarUrl: string | null;
+  department: string | null;
+  role: UserRole;
+  createdAt: string;
+}
+
+export function toPublicProfile(user: UserRecord): PublicProfile {
+  const { id, fullName, nickname, avatarUrl, department, role, createdAt } = user;
+  return { id, fullName, nickname, avatarUrl, department, role, createdAt: createdAt.toISOString() };
+}
+
+/**
+ * AUTH-02 — fields a player may change on their own profile. `undefined`
+ * means "leave unchanged", `null` clears an optional field. Email, role,
+ * status and id are never part of a patch: email is immutable.
+ */
+export interface ProfilePatch {
+  fullName?: string | null;
+  nickname?: string | null;
+  avatarUrl?: string | null;
+  department?: string | null;
+}
+
 export interface UserRecord extends Omit<PublicUser, 'createdAt'> {
   createdAt: Date;
 }
@@ -36,6 +67,8 @@ export interface UserStore {
   findByEmail(email: string): Promise<UserRecord | null>;
   findById(id: string): Promise<UserRecord | null>;
   create(input: { email: string; fullName: string }): Promise<UserRecord>;
+  /** AUTH-02 — update the caller's own profile; `null` clears an optional field. */
+  updateProfile(id: string, patch: ProfilePatch): Promise<UserRecord | null>;
   /** Needed by AUTH-03 (admin disable/enable); no-op target for now. */
   updateStatus(id: string, status: UserStatus): Promise<UserRecord | null>;
 }
@@ -81,6 +114,16 @@ export class InMemoryUserStore implements UserStore {
     };
     this.byId.set(user.id, user);
     this.byEmail.set(email, user);
+    return user;
+  }
+
+  async updateProfile(id: string, patch: ProfilePatch): Promise<UserRecord | null> {
+    const user = this.byId.get(id);
+    if (!user) return null;
+    if (patch.fullName !== undefined && patch.fullName !== null) user.fullName = patch.fullName;
+    if (patch.nickname !== undefined) user.nickname = patch.nickname;
+    if (patch.avatarUrl !== undefined) user.avatarUrl = patch.avatarUrl;
+    if (patch.department !== undefined) user.department = patch.department;
     return user;
   }
 

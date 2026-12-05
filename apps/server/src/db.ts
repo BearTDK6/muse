@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import type { UserRecord, UserStatus, UserStore } from './users.ts';
+import type { ProfilePatch, UserRecord, UserStatus, UserStore } from './users.ts';
 import { normalizeEmail } from './auth.ts';
 
 /**
@@ -37,6 +37,25 @@ export class PrismaUserStore implements UserStore {
       data: { email: normalizeEmail(input.email), fullName: input.fullName },
     });
     return toRecord(row);
+  }
+
+  async updateProfile(id: string, patch: ProfilePatch): Promise<UserRecord | null> {
+    try {
+      const row = await this.db.user.update({
+        where: { id },
+        data: {
+          ...(patch.fullName !== undefined && patch.fullName !== null
+            ? { fullName: patch.fullName }
+            : {}),
+          ...(patch.nickname !== undefined ? { nickname: patch.nickname } : {}),
+          ...(patch.avatarUrl !== undefined ? { avatarUrl: patch.avatarUrl } : {}),
+          ...(patch.department !== undefined ? { department: patch.department } : {}),
+        },
+      });
+      return toRecord(row);
+    } catch {
+      return null;
+    }
   }
 
   async updateStatus(id: string, status: UserStatus): Promise<UserRecord | null> {

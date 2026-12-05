@@ -1,6 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
-import { deriveFullName, toPublicUser, type UserStore } from './users.ts';
+import {
+  deriveFullName,
+  toPublicProfile,
+  toPublicUser,
+  type ProfilePatch,
+  type UserRecord,
+  type UserStore,
+} from './users.ts';
 
 /**
  * AUTH-01 — HTTP surface (PRD §Module 01, docs/api-contract.md).
@@ -17,6 +24,109 @@ export interface AppConfig {
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_FULL_NAME_LENGTH = 100;
+const MAX_NICKNAME_LENGTH = 30;
+const MAX_DEPARTMENT_LENGTH = 100;
+const MAX_AVATAR_URL_LENGTH = 2048;
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+type PatchValidation = { ok: true; patch: ProfilePatch } | { ok: false; message: string };
+
+/**
+ * AUTH-02 — validate a profile patch. Only `fullName`, `nickname`,
+ * `avatarUrl` and `department` are updatable; `email`, `role`, `status`,
+ * `id` and `createdAt` in the body are ignored (email is immutable).
+ * `null` clears an optional field; `undefined` (absent key) leaves it.
+ */
+function validateProfilePatch(body: Record<string, unknown>): PatchValidation {
+  const patch: ProfilePatch = {};
+  let hasField = false;
+  if ('fullName' in body) {
+    hasField = true;
+    const value = body['fullName'];
+    if (
+      typeof value !== 'string' ||
+      value.trim().length === 0 ||
+      value.trim().length > MAX_FULL_NAME_LENGTH
+    ) {
+      return { ok: false, message: 'fullName must be a non-empty string of at most 100 characters' };
+    }
+    patch.fullName = value.trim();
+  }
+  if ('nickname' in body) {
+    hasField = true;
+    const value = body['nickname'];
+    if (value === null) {
+      patch.nickname = null;
+    } else if (
+      typeof value === 'string' &&
+      value.trim().length >= 1 &&
+      value.trim().length <= MAX_NICKNAME_LENGTH
+    ) {
+      patch.nickname = value.trim();
+    } else {
+      return { ok: false, message: 'nickname must be null or a string of 1-30 characters' };
+    }
+  }
+  if ('avatarUrl' in body) {
+    hasField = true;
+    const value = body['avatarUrl'];
+    if (value === null) {
+      patch.avatarUrl = null;
+    } else if (
+      typeof value === 'string' &&
+      value.trim().length >= 1 &&
+      value.trim().length <= MAX_AVATAR_URL_LENGTH &&
+      isHttpUrl(value.trim())
+    ) {
+      patch.avatarUrl = value.trim();
+    } else {
+      return { ok: false, message: 'avatarUrl must be null or a valid http(s) URL of at most 2048 characters' };
+    }
+  }
+  if ('department' in body) {
+    hasField = true;
+    const value = body['department'];
+    if (value === null) {
+      patch.department = null;
+    } else if (
+      typeof value === 'string' &&
+      value.trim().length >= 1 &&
+      value.trim().length <= MAX_DEPARTMENT_LENGTH
+    ) {
+      patch.department = value.trim();
+    } else {
+      return { ok: false, message: 'department must be null or a string of 1-100 characters' };
+    }
+  }
+  if (!hasField) {
+    return {
+      ok: false,
+      message: 'At least one updatable field is required: fullName, nickname, avatarUrl, department',
+    };
+  }
+  return { ok: true, patch };
+}
+
+/** Resolve the Bearer JWT to the calling user, or `null` when unauthenticated. */
+async function authenticate(
+  req: IncomingMessage,
+  users: UserStore,
+  jwtSecret: string,
+): Promise<UserRecord | null> {
+  const token = bearerToken(req.headers.authorization);
+  const payload = token ? verifyJwt(token, jwtSecret) : null;
+  if (!payload) return null;
+  return users.findById(payload.sub);
+}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -111,18 +221,67 @@ export function createAppServer(config: AppConfig): Server {
 
       // GET /api/users/me — requires a valid Bearer JWT.
       if (req.method === 'GET' && url.pathname === '/api/users/me') {
-        const token = bearerToken(req.headers.authorization);
-        const payload = token ? verifyJwt(token, auth.jwtSecret) : null;
-        if (!payload) {
-          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
-          return;
-        }
-        const user = await users.findById(payload.sub);
+        const user = await authenticate(req, users, auth.jwtSecret);
         if (!user) {
           sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
           return;
         }
         sendJson(res, 200, toPublicUser(user));
+        return;
+      }
+
+      // PATCH /api/users/me — AUTH-02: update the caller's own profile.
+      // Email is immutable: an `email` field in the body is ignored.
+      if (req.method === 'PATCH' && url.pathname === '/api/users/me') {
+        const user = await authenticate(req, users, auth.jwtSecret);
+        if (!user) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const validated = validateProfilePatch(body);
+        if (!validated.ok) {
+          sendJson(res, 400, { error: 'validation_error', message: validated.message });
+          return;
+        }
+        const updated = await users.updateProfile(user.id, validated.patch);
+        if (!updated) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        sendJson(res, 200, toPublicUser(updated));
+        return;
+      }
+
+      // GET /api/users/:id — AUTH-02: public profile of another player
+      // (no email, no account status). Any authenticated user may read it.
+      const userIdMatch = req.method === 'GET' ? /^\/api\/users\/([^/]+)$/.exec(url.pathname) : null;
+      if (userIdMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const target = await users.findById(userIdMatch[1]!);
+        if (!target) {
+          sendJson(res, 404, { error: 'not_found', message: 'User not found' });
+          return;
+        }
+        sendJson(res, 200, toPublicProfile(target));
         return;
       }
 

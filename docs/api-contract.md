@@ -1,9 +1,10 @@
 # Backend API Contract
 
 Source: PRD §9 (Realtime WebSocket Design) and §11 (API Specification).
-Status: **specification only, except §1.1** — the server skeleton
+Status: **specification only, except §1.1–§1.2** — the server skeleton
 (`apps/server`) serves `GET /health` plus the AUTH-01 endpoints
-(`POST /api/auth/login`, `GET /api/users/me`). Each remaining
+(`POST /api/auth/login`, `GET /api/users/me`) and the AUTH-02 endpoints
+(`PATCH /api/users/me`, `GET /api/users/:id`). Each remaining
 endpoint/event below is a small issue in `docs/task-breakdown.md`
 (API-* / WS-*).
 
@@ -16,6 +17,8 @@ Admin endpoints require the Admin role.
 | --- | --- | --- |
 | POST | `/api/auth/login` | Login (company email) |
 | GET | `/api/users/me` | Current user |
+| PATCH | `/api/users/me` | Update own profile (AUTH-02) |
+| GET | `/api/users/:id` | Public profile of a player (AUTH-02) |
 | GET | `/api/tournaments` | List tournaments |
 | POST | `/api/tournaments` | Create tournament (Admin) |
 | GET | `/api/tournaments/:id` | Tournament detail |
@@ -56,6 +59,25 @@ Valid token → 200 with the current user
 (`id`, `email`, `fullName`, `nickname`, `avatarUrl`, `department`, `role`,
 `status`, `createdAt`). Missing, malformed, or expired token → 401
 `{ "error": "unauthorized" }`.
+
+### 1.2 Profile — implemented (AUTH-02)
+
+**`PATCH /api/users/me`** — header `Authorization: Bearer <token>`,
+body any subset of `{ "fullName", "nickname", "avatarUrl", "department" }`
+(`null` clears an optional field; an absent key leaves it unchanged).
+Valid token + valid fields → 200 with the updated current user (same
+shape as `GET /api/users/me`). Email is immutable: an `email` field in
+the body is ignored, as are `role`, `status`, `id` and `createdAt`.
+Validation (400 `{ "error": "validation_error" }`): `fullName` non-empty,
+≤ 100 chars (cannot be `null`); `nickname` 1–30 chars; `avatarUrl` a
+valid `http(s)` URL ≤ 2048 chars; `department` 1–100 chars; at least one
+updatable field must be present. Missing/invalid token → 401.
+
+**`GET /api/users/:id`** — header `Authorization: Bearer <token>`.
+Any authenticated user may read another player's public profile:
+200 `{ "id", "fullName", "nickname", "avatarUrl", "department", "role",
+"createdAt" }` (no email, no account status). Unknown id → 404
+`{ "error": "not_found" }`; missing/invalid token → 401.
 
 ## 2. WebSocket events (Socket.IO)
 
