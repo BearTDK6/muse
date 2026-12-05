@@ -1092,10 +1092,12 @@ created after each dev task lands, per the repo workflow.
 ## ADMIN — Admin dashboard (Week 5)
 
 ### ADMIN-01 — [Muse] Admin dashboard: stats + live tables + history
-- Status: **dev-done** (2026-12-05 22:03 +07) — Issue GitHub #25 (dev, đã
-  đóng); QA issue #54 đã tạo, đang chờ QA. Dev commit `cf6a7f8`, docs
-  commit `488330e`, branch `muse/admin-01-dashboard`, đã merge/push lên
-  `main` (xác nhận `git ls-remote`, `main` ở `488330e`).
+- Status: **qa-passed** (2026-12-05 22:26 +07) — Issue GitHub #25 (dev, đã
+  đóng); QA issue #54 đã comment kết quả + đóng. Dev commit `cf6a7f8`, docs
+  commit `488330e`, QA fix commit `1baabd5` (overview `hand: null` giữa các
+  hand) + `bed2296` (typecheck `onlineUsers: PublicProfile[]`), branch
+  `muse/admin-01-dashboard`, đã merge/push lên `main` (xác nhận
+  `git ls-remote`, `main` ở `bed2296`).
 - Scope: totals (employees, online, active/completed tournaments),
   live table view, tournament history, game logs.
 - Acceptance: admin sees live tables and can open any finished
@@ -1138,7 +1140,22 @@ created after each dev task lands, per the repo workflow.
   (2) `recentAudit` có 2 `tournament.begin` vì có 2 giải — assert theo
   đúng số giải. Chưa kiểm bằng trình duyệt thật (không có Chromium/
   Playwright trên VM) — QA kiểm render UI.
-- QA: đang chờ (issue #54).
+- QA: ĐẠT (2026-12-05 22:26 +07, issue #54 đã đóng). QA chạy trong clone đã
+  được phép `/home/hatch/qa-db-02` (pull `main` lên `bed2296`): `npm ci`
+  pass; lint 0 errors (2 warning `<img>`); typecheck exit 0 với Prisma
+  client thật; `db:validate` valid; `npm test` 265/265; script QA độc lập
+  `hidden_files/qa-admin01-verify.ts` 83/83 × 3 lần; live 81/81 trên server
+  thật + Postgres 16 trống `pokerclub_qa_admin01` (script
+  `hidden_files/live-qa-admin01.sh`); `next build` pass, `next start` trả
+  `/admin` 200 với Suspense fallback; CI run `47535979706` trên `bed2296`
+  completed/success, cả 2 job xanh. 2 lỗi đã sửa trong cùng lần chạy:
+  (1) overview báo hand summary của hand đã xong giữa các hand — commit
+  `1baabd5` (`liveHandSummary` trả `null` khi `phase === 'hand-completed'`
+  + regression test); (2) CI fail typecheck — commit `bed2296`
+  (`onlineUsers: PublicProfile[]`, không đổi runtime). Bẫy QA: typecheck
+  qua pipe `tail` làm mất exit code; luôn `db:generate` trước typecheck
+  như CI. Chưa kiểm render bằng trình duyệt thật — chỉ kiểm tĩnh source +
+  shell `/admin` 200.
 
 ## QA — Testing & release (Week 6)
 
