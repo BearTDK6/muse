@@ -900,7 +900,7 @@ created after each dev task lands, per the repo workflow.
   (không có Chromium/Playwright trên VM) — QA kiểm render UI.
 
 ### CHAT-02 — [Muse] Chat moderation: mute + rate limit + length limit
-- Status: **dev-done** (2026-12-05, dev commit `09cb0ad`) — Issue GitHub #22 (dev, đã đóng sau khi comment + tạo issue QA).
+- Status: **qa-passed** (2026-12-05, QA issue #49 đã đóng; dev commit `09cb0ad`) — Issue GitHub #22 (dev, đã đóng sau khi comment + tạo issue QA).
 - Scope: admin mute, per-user rate limit, message length limit, input
   sanitization; chat failure never blocks gameplay.
 - Acceptance: muted user cannot send; spam burst is throttled; killing
