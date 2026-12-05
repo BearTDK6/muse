@@ -146,6 +146,23 @@ created after each dev task lands, per the repo workflow.
   cannot log in.
 - Acceptance: disabled user gets a clear login error; admin actions are
   written to `audit_logs`.
+- Status: **dev-done** (commit `86e388f`, 2026-12-05 11:11 +07) — Issue
+  GitHub #7 (dev), QA issue đang chờ tạo sau khi push.
+- Dev: `GET /api/admin/users` (admin-only, `?limit=` 1–100/`?offset=`,
+  full user shape incl. email/status, total) + `PATCH
+  /api/admin/users/:id/status` (`ACTIVE`/`DISABLED`; đổi status ghi
+  `audit_logs`: action `user.disable`/`user.enable`, entity `User`,
+  detail `{previousStatus, newStatus}`; no-op cùng status → 200 không
+  ghi audit; admin không disable được chính mình → 403); login user
+  disabled → 403 `account_disabled` (đã có từ AUTH-01); `AuditLogStore`
+  mới (`src/audit.ts`: in-memory + Prisma, wire ở `index.ts`);
+  `UserStore.listAll()` + `role?` khi create; `docs/api-contract.md`
+  §1.3. Test mới `auth-03.test.ts` (3 test); `npm test` 59/59, lint/
+  typecheck pass, `db:validate` valid; live trên Postgres 16 trống
+  (`pokerclub_auth03`): disable → login 403, row audit đúng trong DB,
+  re-enable → login 200, pagination, 403/401/400/404. Bug bắt được
+  trong dev: `previousStatus` phải lưu trước `updateStatus` (in-memory
+  store mutate record alias tại chỗ).
 
 ## TRN — Tournament system (Week 2)
 
