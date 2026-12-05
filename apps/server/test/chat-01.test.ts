@@ -203,6 +203,7 @@ test('chat store: history is capped, oldest-first, and text is validated', () =>
     `msg ${CHAT_HISTORY_LIMIT + 3}`,
     `msg ${CHAT_HISTORY_LIMIT + 4}`,
   ]);
+  assert.equal(store.history('table', 't1', 0).length, 0, 'limit 0 returns no messages (slice(-0) is slice(0))');
   assert.equal(store.history('tournament', 't1').length, 0, 'scopes are separate rooms');
   assert.equal(store.history('table', 'other').length, 0, 'tables are separate rooms');
 

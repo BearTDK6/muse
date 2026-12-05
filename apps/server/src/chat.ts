@@ -87,7 +87,10 @@ export class InMemoryChatStore implements ChatStore {
 
   history(scope: ChatScope, scopeId: string, limit: number = CHAT_HISTORY_LIMIT): ChatMessage[] {
     const list = this.rooms.get(roomKey(scope, scopeId)) ?? [];
-    return list.slice(-Math.max(0, limit));
+    // `slice(-0)` is `slice(0)` (the whole list), so guard limit <= 0
+    // explicitly: "at most `limit`" means 0 messages when limit is 0.
+    if (limit <= 0) return [];
+    return list.slice(-limit);
   }
 }
 
