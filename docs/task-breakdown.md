@@ -1163,7 +1163,27 @@ created after each dev task lands, per the repo workflow.
 - Scope: hand rankings, best-of-7, side pots, split pots, dealer/blind
   rotation, betting rounds, all-in, showdown, elimination.
 - Acceptance: every case in PRD §13.2 has a test; suite passes in CI.
-- Status: **dev-done** (dev commit `e43274e`) — new
+- Status: **qa-passed** (dev commit `e43274e`, QA 2026-12-05 22:52 +07) —
+  Issue GitHub #26 (dev, đã đóng); QA issue #55 đã comment kết quả + đóng.
+  QA: `npm ci` pass; lint exit 0 (2 warning `<img>` đã biết); typecheck
+  exit 0 (sau `db:generate`); `db:validate` valid; `npm test` 290/290
+  (engine 129: `qa-01` 25, `betting` 24, `pots` 18, `hand` 18, `timer` 15,
+  `tables` 8, `evaluator` 7, `blinds-points` 5, `cards` 4, `seating` 5);
+  script QA độc lập 31/31 check pass × 3 lần (dữ liệu khác dev test, blind
+  25/50: ladder + tiebreaker từng loại, best-of-7, side pot 150/400/400,
+  split chip lẻ 103 và 100 chia 3, folded góp chip, uncalled bet trả lại,
+  conservation ngẫu nhiên 200 hand, rotation 6 người qua 7 hand + wrap,
+  heads-up button post BB, raise/re-raise + mã lỗi + short all-in không
+  reopen, showdown kicker Q thắng J, board-play split 50/50/50, 2 người
+  bust cùng 1 hand + `not_enough_players`, all-in runout wheel, public
+  view không lộ deck/holeCards); đủ 11 case PRD §13.2 đều có test; CI run
+  `47537417331` trên `3d9ab3d` completed/success, cả 2 job xanh. Không phát
+  hiện lỗi; không sửa code production. Bẫy: 9 lỗi kỳ vọng trong script QA,
+  không phải lỗi sản phẩm — board B1 có sẵn 2 đôi thành full house, tay
+  đôi Át thua two pair (C1/C5), người thắng phải góp vào mọi tầng pot (C6),
+  blind đã trừ lúc deal nên delta BB là +75, `streetPot` chỉ tính street
+  hiện tại, E3 tổng pot 750, board G1 2-3-4-5 + Át tạo wheel. Không cần
+  migration/live DB (engine thuần).
   `packages/poker-engine/test/qa-01.test.ts` (25 tests, 25/25 × 10 runs):
   card order (straight chain wheel → Broadway + pair 2s < 3s < 4s);
   full 10-category ladder + exact tiebreakers, incl. wheel straight
