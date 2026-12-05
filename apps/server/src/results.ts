@@ -77,6 +77,12 @@ export interface UserPointsRecord {
  * standing with `championChips`. Players in `playerIds` that were
  * eliminated but have no record (e.g. the server restarted) take the
  * worst ranks, below the recorded eliminations.
+ *
+ * LB-01b — the record order is the chronological elimination order:
+ * hand numbers are per-table (each table numbers its own hands from
+ * 1), so they can group players eliminated in the same hand but can
+ * never order hands across tables. Within one hand the tie-break is
+ * chips at hand start (more chips = eliminated later = better rank).
  */
 export function buildTournamentStandings(input: {
   playerIds: readonly string[];
@@ -103,12 +109,27 @@ export function buildTournamentStandings(input: {
     // First record wins: the same player is eliminated exactly once.
     if (!recorded.has(elim.userId)) recorded.set(elim.userId, elim);
   }
-  // Later elimination = better rank: sort earliest first, then by
-  // chips at hand start — fewer chips means eliminated earlier in the
-  // hand, so the player with more chips sorts later (better rank) —
-  // then by user id so the order is fully deterministic.
+  // Later elimination = better rank: sort earliest first. The record
+  // order IS the chronological order — eliminations are recorded as
+  // hands complete, earliest first — so groups of players eliminated
+  // in the same hand (same table + hand number) stay in record order
+  // relative to other hands. Hand numbers alone cannot order hands
+  // across tables (each table numbers its own hands from 1), so they
+  // are only used to group, never to compare hands. Within one hand,
+  // fewer chips at hand start means eliminated earlier in the hand,
+  // so the player with more chips sorts later (better rank) — then by
+  // user id so the order is fully deterministic.
+  const groupFirst = new Map<string, number>();
+  let recordIndex = 0;
+  for (const elim of recorded.values()) {
+    const key = `${elim.tableId}\n${elim.handNumber}`;
+    if (!groupFirst.has(key)) groupFirst.set(key, recordIndex);
+    recordIndex++;
+  }
   const ordered = [...recorded.values()].sort((a, b) => {
-    if (a.handNumber !== b.handNumber) return a.handNumber - b.handNumber;
+    const groupA = groupFirst.get(`${a.tableId}\n${a.handNumber}`)!;
+    const groupB = groupFirst.get(`${b.tableId}\n${b.handNumber}`)!;
+    if (groupA !== groupB) return groupA - groupB;
     if (a.chipsAtHandStart !== b.chipsAtHandStart) {
       return a.chipsAtHandStart - b.chipsAtHandStart;
     }

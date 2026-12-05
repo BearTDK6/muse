@@ -15,7 +15,9 @@ import type {
   UserPointsRecord,
 } from './results.ts';
 import type {
+  MergeTablePlan,
   SeatChipUpdate,
+  TableMergeResult,
   TableRecord,
   TableSeatRecord,
   TableStatus,
@@ -455,6 +457,87 @@ export class PrismaTableStore implements TableStore {
       });
     });
     return table ? toTableRecord(table) : null;
+  }
+
+  async applyMerge(
+    tournamentId: string,
+    surviving: readonly MergeTablePlan[],
+    closedTableIds: readonly string[],
+  ): Promise<TableMergeResult | null> {
+    return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const rows = await tx.pokerTable.findMany({
+        where: { tournamentId },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        orderBy: { tableNumber: 'asc' },
+      });
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      for (const plan of surviving) {
+        if (!byId.get(plan.tableId)) return null;
+      }
+      for (const id of closedTableIds) {
+        if (!byId.get(id)) return null;
+      }
+      const planUserIds = [...new Set(surviving.flatMap((plan) => plan.seats.map((seat) => seat.userId)))];
+      // 1. Move the kept seats at surviving tables (eliminated players,
+      //    not in any plan) out of the way first: their seat numbers
+      //    would otherwise collide with the recreated 1..N plan seats
+      //    under @@unique([tableId, seatNumber]).
+      for (const plan of surviving) {
+        const table = byId.get(plan.tableId)!;
+        for (const seat of table.seats) {
+          if (plan.seats.some((planned) => planned.userId === seat.userId)) continue;
+          await tx.tableSeat.update({
+            where: { id: seat.id },
+            data: { seatNumber: 10000 + seat.seatNumber },
+          });
+        }
+      }
+      // 2. Delete every plan user's seat anywhere in the tournament,
+      //    then recreate them at their surviving table in plan order.
+      await tx.tableSeat.deleteMany({
+        where: { table: { tournamentId }, userId: { in: planUserIds } },
+      });
+      for (const plan of surviving) {
+        await tx.tableSeat.createMany({
+          data: plan.seats.map((seat, index) => ({
+            tableId: plan.tableId,
+            userId: seat.userId,
+            seatNumber: index + 1,
+            chipBalance: BigInt(seat.chipBalance),
+            isActive: true,
+          })),
+        });
+      }
+      // 3. Renumber the kept seats after the plan seats, in previous
+      //    seat order, and store the plan's fresh dealer seat.
+      for (const plan of surviving) {
+        const table = byId.get(plan.tableId)!;
+        const kept = table.seats.filter(
+          (seat) => !plan.seats.some((planned) => planned.userId === seat.userId),
+        );
+        for (let index = 0; index < kept.length; index++) {
+          await tx.tableSeat.update({
+            where: { id: kept[index]!.id },
+            data: { seatNumber: plan.seats.length + index + 1 },
+          });
+        }
+        await tx.pokerTable.update({
+          where: { id: plan.tableId },
+          data: { dealerSeatNumber: plan.dealerSeatNumber },
+        });
+      }
+      // 4. Close the dissolved tables. Their kept seats (eliminated
+      //    players) stay put — the final standings need them.
+      for (const id of closedTableIds) {
+        await tx.pokerTable.update({ where: { id }, data: { status: 'CLOSED' } });
+      }
+      const updated = await tx.pokerTable.findMany({
+        where: { id: { in: surviving.map((plan) => plan.tableId) } },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        orderBy: { tableNumber: 'asc' },
+      });
+      return { tables: updated.map(toTableRecord), closedTableIds: [...closedTableIds] };
+    });
   }
 }
 

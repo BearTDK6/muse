@@ -175,6 +175,12 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   myIdRef.current = myId;
   const tableRef = useRef<PublicTableView | null>(null);
   tableRef.current = table;
+  // LB-01b — the table this client is actually playing at: a merge can
+  // move the player to another table mid-tournament, and the server
+  // then sends a fresh `game:state` snapshot for the new table. Every
+  // emit below uses this ref (not the `tableId` prop) so actions keep
+  // going to the right table after a move.
+  const currentTableIdRef = useRef(tableId);
   const panel = deriveActionPanel(hand, myId);
   const isAdmin = me?.role === 'ADMIN';
   const mySeat = table?.seats.find((s) => s.userId === myId) ?? null;
@@ -238,13 +244,16 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
     function applySnapshot(next: GameStateSnapshot) {
       setClockOffsetMs(Date.parse(next.serverTime) - Date.now());
       setTurnAnchorMs(Date.parse(next.serverTime));
+      // LB-01b — a snapshot for another table means a merge moved us:
+      // follow it so every later emit targets the new table.
+      currentTableIdRef.current = next.table.id;
       setSnapshot(next);
     }
 
     socket.on('connect', () => {
       setConnection('connected');
       setConnectionError(null);
-      const payload = { tableId };
+      const payload = { tableId: currentTableIdRef.current };
       const ack = (res: unknown) => {
         if (isAck(res) && res.ok) {
           joinedRef.current = true;
@@ -360,6 +369,19 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
       pushFeed(`${nameOf(data.userId)} reconnected`);
     });
 
+    // LB-01b — the tables merged: the snapshot that follows (or
+    // already arrived) carries the new seating; the feed just notes it.
+    socket.on('game:table_balanced', (payload: unknown) => {
+      const data = payload as { tables?: unknown[]; closedTableIds?: unknown[] };
+      if (!data || typeof data !== 'object') return;
+      const count = Array.isArray(data.tables) ? data.tables.length : 0;
+      pushFeed(
+        `Tables balanced — ${count} table${count === 1 ? '' : 's'} now${
+          Array.isArray(data.closedTableIds) && data.closedTableIds.length > 0 ? ` (${data.closedTableIds.length} closed)` : ''
+        }`,
+      );
+    });
+
     socket.on('gateway:error', (payload: unknown) => {
       const data = payload as { error?: string; message?: string };
       pushFeed(`Error: ${data?.message ?? data?.error ?? 'unknown error'}`);
@@ -448,7 +470,9 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
       .then((res) => (res.ok ? (res.json() as Promise<{ tables: Array<{ id: string; seats: Array<TableSeatLike> }> }>) : null))
       .then((body) => {
         if (!body) return;
-        const mine = body.tables.find((t) => t.id === tableId);
+        // LB-01b — look up the table the snapshot says we are at, not
+        // the prop: a merge may have moved us since the page loaded.
+        const mine = body.tables.find((t) => t.id === (snapshot?.table.id ?? tableId));
         if (!mine) return;
         const next = new Map<string, PublicProfile>();
         for (const seat of mine.seats) {
@@ -457,7 +481,7 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
         setProfiles(next);
       })
       .catch(() => undefined);
-  }, [snapshot?.table.tournamentId, tableId]);
+  }, [snapshot?.table.tournamentId, snapshot?.table.id, tableId]);
 
   function nameOf(userId: string): string {
     if (userId === myIdRef.current) return 'You';
@@ -478,7 +502,7 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
       setActionError('No response from the server — try again.');
     }, 5000);
     const payload: Record<string, unknown> = {
-      tableId,
+      tableId: currentTableIdRef.current,
       action,
       idempotencyKey: crypto.randomUUID(),
       handId: String(hand.handNumber),
@@ -501,7 +525,7 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
     if (!socket || startingHand) return;
     setActionError(null);
     setStartingHand(true);
-    socket.emit('game:start_hand', { tableId }, (res: unknown) => {
+    socket.emit('game:start_hand', { tableId: currentTableIdRef.current }, (res: unknown) => {
       setStartingHand(false);
       if (isAck(res) && !res.ok) {
         setActionError(res.message ?? res.error ?? 'Could not start the hand');
@@ -512,7 +536,7 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   function leaveTable() {
     const socket = socketRef.current;
     if (socket) {
-      socket.emit('game:leave_table', { tableId });
+      socket.emit('game:leave_table', { tableId: currentTableIdRef.current });
       socket.disconnect();
     }
     setLeftTable(true);
@@ -529,7 +553,7 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   function sendChat() {
     const socket = socketRef.current;
     const text = chatDraft.trim();
-    const scopeId = chatTab === 'table' ? tableId : snapshot?.table.tournamentId;
+    const scopeId = chatTab === 'table' ? currentTableIdRef.current : snapshot?.table.tournamentId;
     if (!socket || text.length === 0 || !scopeId || chatSending) return;
     setChatError(null);
     setChatSending(true);
@@ -561,7 +585,7 @@ export default function PokerTable({ tableId }: Readonly<{ tableId: string }>) {
   // The server broadcasts `chat:muted`, which updates the muted sets.
   function toggleMute(userId: string) {
     const socket = socketRef.current;
-    const scopeId = chatTab === 'table' ? tableId : snapshot?.table.tournamentId;
+    const scopeId = chatTab === 'table' ? currentTableIdRef.current : snapshot?.table.tournamentId;
     if (!socket || !scopeId) return;
     const mutedSet = chatTab === 'table' ? mutedTableUsers : mutedTournamentUsers;
     socket.emit(

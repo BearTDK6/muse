@@ -694,12 +694,16 @@ still ranks correctly — players whose seat is inactive but who have
 no elimination record take the worst ranks, below the recorded
 eliminations, in user-id order.
 
-Multi-table note: a tournament with several tables can only reach a
-single last player standing once tables merge between hands (ENG-04
-engine, gateway wiring pending as the LB-01 follow-up). Until then,
-completion runs end to end for single-table tournaments; a
-multi-table tournament stalls with one winner per table
-(`game:start_hand` answers `not_enough_players`).
+Multi-table note: a tournament with several tables reaches a single
+last player standing once tables merge between hands (ENG-04 engine,
+wired into the gateway by LB-01b). When the survivors fit on fewer
+tables, the gateway merges them after a hand completes — never
+mid-hand — and broadcasts `game:table_balanced` to the tournament
+room; dissolved tables become `CLOSED` and answer `table_closed` to
+`game:start_hand`. Moved players keep receiving `game:state` for the
+surviving table and play on there. `game:table_balanced` carries
+`{ tournamentId, tables, closedTableIds, serverTime }`, where `tables`
+are the surviving tables as public tables (seats included).
 
 ### WS-01 — `game:state` snapshot
 
@@ -743,7 +747,7 @@ JWT is the auth boundary; tightening CORS is a QA-03 follow-up.
 | `game:player_disconnected` | A seated player dropped; grace window (`disconnectedAt`, `graceEndsAt`) — WS-03 |
 | `game:player_reconnected` | A dropped player resumed their session — WS-03 |
 | `game:player_eliminated` | A player hit 0 chips (`{ tableId, tournamentId, userId, handNumber, finalRank, pointsEarned, serverTime }`) — LB-01 |
-| `game:table_balanced` | Table redistribution |
+| `game:table_balanced` | Tables merged between hands (`{ tournamentId, tables, closedTableIds, serverTime }`) — LB-01b; dissolved tables are `CLOSED` and answer `table_closed` to `game:start_hand` |
 | `tournament:completed` | Tournament closed (`{ tournamentId, championId, results: [{ userId, finalRank, finalChips, pointsEarned }], serverTime }`) — LB-01 |
 | `chat:new_message` | New chat message — CHAT-01 (table or tournament scope; see §2) |
 | `chat:history` | Recent chat history on join — CHAT-01 (`{ scope, scopeId, messages, serverTime }`) |

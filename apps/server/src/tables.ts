@@ -99,6 +99,30 @@ export interface SeatChipUpdate {
   isActive: boolean;
 }
 
+/**
+ * LB-01b — one surviving table's new seating after a merge: the
+ * survivors in seat order (they take seat numbers 1..N) with their
+ * chips, plus the table's fresh dealer seat (1-based, among the new
+ * seats — re-picked at merge time, like `createTables` picks one at
+ * start).
+ */
+export interface MergeTableSeatPlan {
+  userId: string;
+  chipBalance: number;
+}
+
+export interface MergeTablePlan {
+  tableId: string;
+  seats: readonly MergeTableSeatPlan[];
+  dealerSeatNumber: number;
+}
+
+export interface TableMergeResult {
+  /** Surviving tables after the merge, by table number. */
+  tables: TableRecord[];
+  closedTableIds: string[];
+}
+
 export interface TableStore {
   /**
    * Create one table per group (table numbers 1..N in group order) with
@@ -127,6 +151,28 @@ export interface TableStore {
    * ignored — a hand only ever carries its own table's players.
    */
   updateSeats(tableId: string, updates: readonly SeatChipUpdate[]): Promise<TableRecord | null>;
+  /**
+   * LB-01b — apply a table merge for a tournament: re-seat the
+   * surviving players onto the surviving tables (one plan per
+   * surviving table, seat numbers 1..N in plan order, fresh dealer
+   * from the plan) and close the dissolved tables (`CLOSED`).
+   *
+   * Seats of players who are NOT in any plan are kept, not deleted:
+   * they belong to players eliminated earlier, and the final
+   * standings (`buildTournamentStandings`) need every seat ever dealt
+   * in. At a surviving table those kept seats are renumbered after
+   * the plan seats (N+1, N+2, … in previous seat order); at a
+   * dissolved table they stay put. All writes land together (Prisma:
+   * one transaction; in-memory: no await between the reads and the
+   * writes). Returns null when a surviving or dissolved table does
+   * not exist (or belongs to another tournament), and nothing is
+   * written then.
+   */
+  applyMerge(
+    tournamentId: string,
+    surviving: readonly MergeTablePlan[],
+    closedTableIds: readonly string[],
+  ): Promise<TableMergeResult | null>;
 }
 
 /** Pick a random 1-based dealer seat for a table of `size` players. */
@@ -196,5 +242,57 @@ export class InMemoryTableStore implements TableStore {
       seat.isActive = update.isActive;
     }
     return table;
+  }
+
+  async applyMerge(
+    tournamentId: string,
+    surviving: readonly MergeTablePlan[],
+    closedTableIds: readonly string[],
+  ): Promise<TableMergeResult | null> {
+    const all = await this.listByTournament(tournamentId);
+    const byId = new Map(all.map((table) => [table.id, table]));
+    for (const plan of surviving) {
+      const table = byId.get(plan.tableId);
+      if (!table || table.tournamentId !== tournamentId) return null;
+    }
+    for (const id of closedTableIds) {
+      const table = byId.get(id);
+      if (!table || table.tournamentId !== tournamentId) return null;
+    }
+    // No await between the checks above and the writes below, so the
+    // check and the writes are atomic within one synchronous turn.
+    const planUserIds = new Set(surviving.flatMap((plan) => plan.seats.map((seat) => seat.userId)));
+    // Pull the plan users' seats out of every table in the tournament:
+    // they are recreated at their surviving table below. Every other
+    // seat (an eliminated player) stays where it is.
+    for (const table of all) {
+      table.seats = table.seats.filter((seat) => !planUserIds.has(seat.userId));
+    }
+    for (const plan of surviving) {
+      const table = byId.get(plan.tableId)!;
+      // Kept seats (eliminated players) renumber after the plan seats,
+      // in previous seat order, so seat numbers stay unique per table.
+      const kept = [...table.seats].sort((a, b) => a.seatNumber - b.seatNumber);
+      kept.forEach((seat, index) => {
+        seat.seatNumber = plan.seats.length + index + 1;
+      });
+      const fresh: TableSeatRecord[] = plan.seats.map((seat, index) => ({
+        id: randomUUID(),
+        tableId: table.id,
+        userId: seat.userId,
+        seatNumber: index + 1,
+        chipBalance: seat.chipBalance,
+        isActive: true,
+      }));
+      table.seats = [...fresh, ...kept];
+      table.dealerSeatNumber = plan.dealerSeatNumber;
+    }
+    for (const id of closedTableIds) {
+      byId.get(id)!.status = 'CLOSED';
+    }
+    const tables = surviving
+      .map((plan) => byId.get(plan.tableId)!)
+      .sort((a, b) => a.tableNumber - b.tableNumber);
+    return { tables, closedTableIds: [...closedTableIds] };
   }
 }

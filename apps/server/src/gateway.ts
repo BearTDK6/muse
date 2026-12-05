@@ -3,17 +3,22 @@ import {
   applyHandAction,
   applyTimeout,
   BettingError,
+  canMergeTables,
   completeHand,
   createHand,
   createTimerForTurn,
+  createWaitingHand,
   dealHand,
   HandError,
+  mergeTables,
+  mergeWouldDissolveTable,
   pointsForRank,
   publicHandView,
   startNextHand,
   TURN_TIMEOUT_MS,
   type BettingActionType,
   type HandState,
+  type TableSnapshot,
   type TurnTimer,
 } from '@company-poker-club/poker-engine';
 import { Server as SocketServer, type Socket } from 'socket.io';
@@ -57,7 +62,7 @@ import {
   type TournamentResultRecord,
   type TournamentResultStore,
 } from './results.ts';
-import type { TableStore } from './tables.ts';
+import { pickDealerSeatNumber, toPublicTable, type MergeTablePlan, type TableRecord, type TableStore } from './tables.ts';
 import type { TournamentStore } from './tournaments.ts';
 import { deriveFullName, type UserStore } from './users.ts';
 
@@ -215,10 +220,29 @@ import { deriveFullName, type UserStore } from './users.ts';
  *   fails is logged and the hand still broadcasts, so a DB outage
  *   never freezes a table mid-tournament; the next hand completion
  *   (or the next `game:start_hand`) retries the completion check.
- * - Multi-table tournaments need the ENG-04 merge wired before they
- *   can reach a single last player standing (each table otherwise
- *   stalls at one winner) — that wiring is the LB-01 follow-up, not
- *   this change; single-table tournaments complete end to end here.
+ *
+ * LB-01b — multi-table merge (ENG-04 engine, wired here):
+ * - After a hand completes, when every table is between hands and the
+ *   survivors fit on fewer tables, the tables merge: the survivors
+ *   are re-seated (balanced, ≤ 6 per table) onto the surviving
+ *   tables, the dissolved tables close (`CLOSED`), and each surviving
+ *   table gets a fresh dealer seat. Eliminated players' seats are
+ *   kept (renumbered after the survivors) — the final standings need
+ *   every seat ever dealt in.
+ * - The merge runs after the completing hand's table lock releases,
+ *   holding every involved table's lock (in id order) so a hand can
+ *   never be dealt from pre-merge seats while the merge is re-seating
+ *   them, and never while any table is mid-hand. A merge that would
+ *   dissolve nothing, or that finds a table mid-hand, is a no-op.
+ * - Moved players' sockets leave the dissolved table room, join the
+ *   new one, and receive a fresh `game:state` snapshot (plus the new
+ *   table's chat history); every socket at a surviving table gets a
+ *   fresh snapshot too (seats and dealer changed); the tournament
+ *   room hears `game:table_balanced` with the new layout.
+ * - A table whose stored hand went stale because of a merge deals its
+ *   next hand fresh from its current seats (keeping the hand-number
+ *   sequence) instead of advancing the old hand; `game:start_hand`
+ *   on a dissolved table is rejected with `table_closed`.
  */
 
 export interface GatewayDeps {
@@ -412,12 +436,32 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   }
 
   /**
+   * LB-01b — the players still standing at one table. A table with a
+   * live hand reports the hand's players — every player dealt into a
+   * live hand is still standing (nobody is eliminated until the hand
+   * completes), including a player who is all-in for their last
+   * chips: their seat still shows pre-hand chips and the hand shows
+   * 0, but they may still win the pot. A table between hands reports
+   * its active seats — a completed hand's chips are already persisted
+   * to the seats, and the stored hand may be stale after a merge
+   * moved players in or out, so it must never stand in for the seats.
+   * (A stale completed hand undercounts the field: the merge's moved
+   * players vanish from it, which once closed a tournament early
+   * with a 400-chip "champion" and announced elimination ranks that
+   * the final standings then contradicted.)
+   */
+  function survivorsAtTable(table: TableRecord): { userId: string; chips: number }[] {
+    const hand = gameStates.getHand(table.id);
+    if (hand && hand.phase !== 'hand-completed' && hand.phase !== 'waiting') {
+      return hand.players.map((player) => ({ userId: player.id, chips: player.chips }));
+    }
+    return table.seats
+      .filter((seat) => seat.isActive && seat.chipBalance > 0)
+      .map((seat) => ({ userId: seat.userId, chips: seat.chipBalance }));
+  }
+
+  /**
    * LB-01 — players who still have chips anywhere in the tournament.
-   * A table with a live hand reports the hand's players (chips as the
-   * engine sees them, so a mid-hand player counts as alive even
-   * though their seat still shows pre-hand chips); a table between
-   * hands reports its active seats. A player eliminated in a
-   * completed hand has 0 chips in both places, so they never count.
    */
   async function alivePlayers(
     tournamentId: string,
@@ -425,15 +469,11 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     const tableList = await tables.listByTournament(tournamentId);
     const alive = new Map<string, number>();
     for (const table of tableList) {
-      const hand = gameStates.getHand(table.id);
-      if (hand) {
-        for (const player of hand.players) {
-          if (player.chips > 0) alive.set(player.id, player.chips);
-        }
-      } else {
-        for (const seat of table.seats) {
-          if (seat.isActive && seat.chipBalance > 0) alive.set(seat.userId, seat.chipBalance);
-        }
+      // LB-01b — a dissolved table's seats live on at the surviving
+      // tables; its rows are history, not live players.
+      if (table.status === 'CLOSED') continue;
+      for (const survivor of survivorsAtTable(table)) {
+        alive.set(survivor.userId, survivor.chips);
       }
     }
     return [...alive.entries()].map(([userId, chips]) => ({ userId, chips }));
@@ -570,10 +610,14 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
    * A seat write that fails is logged and skipped — the game never
    * blocks on persistence (the next hand completion or `start_hand`
    * retries the completion check).
+   * Returns the tournament id when more than one player is still
+   * standing — the caller then tries a table merge (LB-01b) after
+   * this table's lock releases — or null when the table is unknown,
+   * the tournament just closed, or nobody is left.
    */
-  async function onHandCompleted(tableId: string, completedHand: HandState): Promise<void> {
+  async function onHandCompleted(tableId: string, completedHand: HandState): Promise<string | null> {
     const table = await tables.findById(tableId);
-    if (!table) return;
+    if (!table) return null;
     const tournamentId = table.tournamentId;
     try {
       await tables.updateSeats(
@@ -635,11 +679,179 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     });
     if (alive.length === 1) {
       await finalizeTournament(tournamentId);
+      return null;
     } else if (alive.length === 0) {
       console.error(
         `[lb-01] tournament ${tournamentId} has no players with chips after hand ${completedHand.handNumber} at table ${tableId}`,
       );
+      return null;
     }
+    return tournamentId;
+  }
+
+  /**
+   * Run a function while holding several tables' locks, in table-id
+   * order. Every multi-table mutation uses the same order, so two of
+   * them can never deadlock waiting on each other's tables. Single
+   * -table paths take only one lock, so they never hold a lock this
+   * helper wants while waiting on one it holds.
+   */
+  async function runAtTablesSorted<T>(tableIds: readonly string[], fn: () => Promise<T>): Promise<T> {
+    let result: T | undefined;
+    const sorted = [...tableIds].sort();
+    const run = async (index: number): Promise<void> => {
+      if (index >= sorted.length) {
+        result = await fn();
+        return;
+      }
+      await runAtTable(sorted[index]!, () => run(index + 1));
+    };
+    await run(0);
+    return result as T;
+  }
+
+  /**
+   * LB-01b — merge a tournament's tables when the survivors fit on
+   * fewer of them. Runs after a hand-completion's table lock releases
+   * (see the `game:action` / timer / `game:start_hand` paths), so it
+   * never runs while holding a table lock: it takes every involved
+   * table's lock (in id order) itself, re-checks that all tables are
+   * still between hands, and only then re-seats anyone. A hand that
+   * starts while the merge is deciding blocks the merge (the table
+   * is mid-hand by the time the locks are held), and a hand that
+   * starts after the merge sees the new seats.
+   *
+   * Returns the merged layout, or null when no merge was needed (one
+   * table left, no table dissolvable, or any table mid-hand) or the
+   * store refused the merge. A store failure is logged and swallowed
+   * — the game never blocks on the merge; the next hand completion
+   * retries it.
+   */
+  async function tryMergeTables(
+    tournamentId: string,
+  ): Promise<{ tables: TableRecord[]; closedTableIds: string[] } | null> {
+    const openTables = (await tables.listByTournament(tournamentId)).filter(
+      (table) => table.status !== 'CLOSED',
+    );
+    if (openTables.length < 2) return null;
+    const tableIds = openTables.map((table) => table.id);
+    return runAtTablesSorted(tableIds, async () => {
+      // Re-read inside the locks: a hand may have started at one of
+      // these tables since the caller decided to try a merge.
+      const fresh = (await tables.listByTournament(tournamentId)).filter(
+        (table) => table.status !== 'CLOSED',
+      );
+      if (fresh.length < 2) return null;
+      // LB-01b — survivorsAtTable: a live hand's players are all still
+      // standing; between hands the seats are authoritative (a
+      // completed hand may be stale after a merge moved players in).
+      // A completed hand counts as between hands — the engine only
+      // blocks the betting/showdown phases.
+      const snapshots: TableSnapshot[] = fresh.map((table) => {
+        const hand = gameStates.getHand(table.id);
+        return {
+          id: table.id,
+          playerIds: survivorsAtTable(table).map((survivor) => survivor.userId),
+          handPhase: hand ? hand.phase : null,
+        };
+      });
+      let merged: TableSnapshot[];
+      try {
+        if (!canMergeTables(snapshots) || !mergeWouldDissolveTable(snapshots)) return null;
+        merged = mergeTables(snapshots);
+      } catch (error) {
+        console.error(`[lb-01b] merge check failed for tournament ${tournamentId}:`, error);
+        return null;
+      }
+      const mergedIds = new Set(merged.map((entry) => entry.id));
+      const closedTableIds = fresh.map((table) => table.id).filter((id) => !mergedIds.has(id));
+      // Chips per survivor, from the same source as the snapshots.
+      const chipsByUser = new Map<string, number>();
+      for (const table of fresh) {
+        for (const survivor of survivorsAtTable(table)) {
+          chipsByUser.set(survivor.userId, survivor.chips);
+        }
+      }
+      const plans: MergeTablePlan[] = merged.map((entry) => ({
+        tableId: entry.id,
+        seats: entry.playerIds.map((userId) => ({
+          userId,
+          chipBalance: chipsByUser.get(userId) ?? 0,
+        })),
+        dealerSeatNumber: pickDealerSeatNumber(entry.playerIds.length),
+      }));
+      let result: { tables: TableRecord[]; closedTableIds: string[] } | null;
+      try {
+        result = await tables.applyMerge(tournamentId, plans, closedTableIds);
+      } catch (error) {
+        console.error(`[lb-01b] failed to merge tables for tournament ${tournamentId}:`, error);
+        return null;
+      }
+      if (!result) return null;
+      // Drop the completed hands at dissolved tables: they are fully
+      // persisted (seats + eliminations) and no hand will ever be
+      // dealt there again. Surviving tables keep their completed hand
+      // — the next `game:start_hand` advances it, or deals fresh from
+      // the new seats when the merge made it stale.
+      for (const id of closedTableIds) {
+        gameStates.clearHand(id);
+        clearArmedTimer(id);
+      }
+      const serverTime = new Date().toISOString();
+      // Sockets seated at a dissolved table move to their new table
+      // room and get a fresh snapshot (plus the new table's chat
+      // history, like a join). Admin spectators hold no seat, so they
+      // stay — the layout broadcast below tells them where to go.
+      const movedSockets = new Set<string>();
+      for (const closedId of closedTableIds) {
+        const roomSockets = await io.in(tableRoomId(closedId)).fetchSockets();
+        for (const roomSocket of roomSockets) {
+          const viewerId = (roomSocket.data as GatewaySocketData).userId;
+          if (!viewerId) continue;
+          const newTable = result.tables.find((candidate) =>
+            candidate.seats.some((seat) => seat.userId === viewerId && seat.isActive),
+          );
+          if (!newTable) continue;
+          const socket = io.sockets.sockets.get(roomSocket.id);
+          if (!socket) continue;
+          await socket.leave(tableRoomId(closedId));
+          await socket.join(tableRoomId(newTable.id));
+          let tablesForSocket = seatedBySocket.get(roomSocket.id);
+          if (!tablesForSocket) {
+            tablesForSocket = new Set<string>();
+            seatedBySocket.set(roomSocket.id, tablesForSocket);
+          }
+          tablesForSocket.delete(closedId);
+          tablesForSocket.add(newTable.id);
+          socket.emit(
+            'game:state',
+            buildGameStateSnapshot(newTable, gameStates.getHand(newTable.id), viewerId),
+          );
+          emitChatHistory(socket, 'table', newTable.id);
+          movedSockets.add(roomSocket.id);
+        }
+      }
+      // Everyone at a surviving table gets a fresh snapshot too: seats
+      // and the dealer changed even when the table id did not.
+      for (const table of result.tables) {
+        const roomSockets = await io.in(tableRoomId(table.id)).fetchSockets();
+        for (const roomSocket of roomSockets) {
+          const viewerId = (roomSocket.data as GatewaySocketData).userId;
+          if (!viewerId || movedSockets.has(roomSocket.id)) continue;
+          io.to(roomSocket.id).emit(
+            'game:state',
+            buildGameStateSnapshot(table, gameStates.getHand(table.id), viewerId),
+          );
+        }
+      }
+      io.to(tournamentRoomId(tournamentId)).emit('game:table_balanced', {
+        tournamentId,
+        tables: result.tables.map((table) => toPublicTable(table)),
+        closedTableIds,
+        serverTime,
+      });
+      return result;
+    });
   }
 
   /**
@@ -722,6 +934,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
    * auto-plays the fallback through the hand machine.
    */
   async function onTurnTimerFired(tableId: string, timer: TurnTimer): Promise<void> {
+    let mergeTournamentId: string | null = null;
     await runAtTable(tableId, async () => {
       const nowMs = Date.now();
       const hand = gameStates.getHand(tableId);
@@ -774,10 +987,13 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         broadcastHandCompleted(tableId, state);
         // LB-01 — persist the hand, record eliminations, maybe close
         // the tournament. Inside the table lock, like the action path.
-        await onHandCompleted(tableId, state);
+        // LB-01b — the merge itself runs after this lock releases
+        // (it needs every table's lock; see tryMergeTables).
+        mergeTournamentId = await onHandCompleted(tableId, state);
       }
       armTurnTimer(tableId, state);
     });
+    if (mergeTournamentId) await tryMergeTables(mergeTournamentId);
   }
 
   io.use((socket, next) => {
@@ -1174,6 +1390,12 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         fail(socket, ack, 'invalid_payload', 'game:start_hand requires { tableId }');
         return;
       }
+      // LB-01b — the merge runs after this lock releases (see
+      // tryMergeTables); remember the tournament for it here.
+      let mergeTournamentId: string | null = null;
+      const afterLock = () => {
+        if (mergeTournamentId) void tryMergeTables(mergeTournamentId);
+      };
       void runAtTable(tableId, async () => {
         try {
           if (!isAdmin) {
@@ -1183,6 +1405,11 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           const table = await tables.findById(tableId);
           if (!table) {
             fail(socket, ack, 'table_not_found', `table ${tableId} does not exist`);
+            return;
+          }
+          // LB-01b — a dissolved table deals no more hands.
+          if (table.status === 'CLOSED') {
+            fail(socket, ack, 'table_closed', `table ${tableId} was closed by a table merge`);
             return;
           }
           const tournament = await tournaments.findById(table.tournamentId);
@@ -1205,6 +1432,13 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
             );
             return;
           }
+          // LB-01b — index of the table's dealer seat within a player
+          // list (0 when the dealer seat is empty or its player is
+          // gone — e.g. after a merge re-seated the table).
+          const dealerIndexFor = (t: TableRecord, userIds: readonly string[]): number => {
+            const dealerSeat = t.seats.find((seat) => seat.seatNumber === t.dealerSeatNumber);
+            return dealerSeat ? Math.max(userIds.indexOf(dealerSeat.userId), 0) : 0;
+          };
           let hand: HandState | null = gameStates.getHand(tableId);
           if (hand) {
             if (BETTING_PHASES.includes(hand.phase)) {
@@ -1217,14 +1451,32 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
               // paths complete showdowns eagerly, so this is just a
               // safety net) still persists its result before the next
               // hand is dealt.
-              await onHandCompleted(tableId, hand);
-              try {
-                hand = startNextHand(hand);
-              } catch (error) {
-                if (isEngineError(error) && error.code === 'not_enough_players') {
-                  // The table is down to one player: if that player is
-                  // the last one standing in the whole tournament,
-                  // close it instead of dealing.
+              mergeTournamentId = await onHandCompleted(tableId, hand);
+              // LB-01b — the table may have been re-seated by a merge
+              // since this hand was dealt (players moved in or out):
+              // the stored hand's survivors no longer match the
+              // table's active seats. Deal fresh from the seats —
+              // keeping the hand-number sequence so idempotency keys
+              // from the old hand can never match the new one —
+              // instead of advancing a stale hand.
+              const freshTable = (await tables.findById(tableId)) ?? table;
+              const seatPlayers = freshTable.seats
+                .filter((seat) => seat.isActive && seat.chipBalance > 0)
+                .sort((a, b) => a.seatNumber - b.seatNumber);
+              const seatIds = seatPlayers.map((seat) => seat.userId).sort();
+              const handIds = hand.players
+                .filter((player) => player.chips > 0)
+                .map((player) => player.id)
+                .sort();
+              const seatsMatchHand =
+                seatIds.length === handIds.length &&
+                seatIds.every((id, index) => id === handIds[index]);
+              if (!seatsMatchHand) {
+                if (seatIds.length < 2) {
+                  // The merge left this table with fewer than two
+                  // players: close the tournament when this was the
+                  // last player standing, else the action moved to
+                  // another table.
                   const finalized = await finalizeTournamentIfSingleSurvivor(table.tournamentId);
                   if (finalized) {
                     fail(
@@ -1235,8 +1487,45 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
                     );
                     return;
                   }
+                  fail(
+                    socket,
+                    ack,
+                    'not_enough_players',
+                    `a hand needs at least 2 players with chips (got ${seatIds.length})`,
+                  );
+                  return;
                 }
-                throw error;
+                hand = createWaitingHand({
+                  players: seatPlayers.map((seat) => ({ id: seat.userId, chips: seat.chipBalance })),
+                  dealerIndex: dealerIndexFor(
+                    freshTable,
+                    seatPlayers.map((seat) => seat.userId),
+                  ),
+                  smallBlind: tournament.smallBlind,
+                  bigBlind: tournament.bigBlind,
+                  handNumber: hand.handNumber + 1,
+                });
+              } else {
+                try {
+                  hand = startNextHand(hand);
+                } catch (error) {
+                  if (isEngineError(error) && error.code === 'not_enough_players') {
+                    // The table is down to one player: if that player is
+                    // the last one standing in the whole tournament,
+                    // close it instead of dealing.
+                    const finalized = await finalizeTournamentIfSingleSurvivor(table.tournamentId);
+                    if (finalized) {
+                      fail(
+                        socket,
+                        ack,
+                        'tournament_completed',
+                        `tournament ${table.tournamentId} is complete`,
+                      );
+                      return;
+                    }
+                  }
+                  throw error;
+                }
               }
             }
             hand = dealHand(hand);
@@ -1254,18 +1543,12 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
               );
               return;
             }
-            const dealerSeat = table.seats.find(
-              (seat) => seat.seatNumber === table.dealerSeatNumber,
-            );
-            const dealerIndex = dealerSeat
-              ? Math.max(
-                  players.findIndex((p) => p.id === dealerSeat.userId),
-                  0,
-                )
-              : 0;
             hand = createHand({
               players,
-              dealerIndex,
+              dealerIndex: dealerIndexFor(
+                table,
+                players.map((player) => player.id),
+              ),
               smallBlind: tournament.smallBlind,
               bigBlind: tournament.bigBlind,
             });
@@ -1299,7 +1582,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           }
           fail(socket, ack, 'internal_error', 'failed to start a hand');
         }
-      });
+      }).then(afterLock, afterLock);
     });
 
     // WS-02 — apply one player action, then broadcast the new public
@@ -1311,6 +1594,12 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         fail(socket, ack, 'invalid_payload', 'game:action requires { tableId, action, idempotencyKey }');
         return;
       }
+      // LB-01b — the merge runs after this lock releases (see
+      // tryMergeTables); remember the tournament for it here.
+      let mergeTournamentId: string | null = null;
+      const afterLock = () => {
+        if (mergeTournamentId) void tryMergeTables(mergeTournamentId);
+      };
       void runAtTable(tableId, async () => {
         try {
           if (!isRecord(payload)) {
@@ -1400,14 +1689,16 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
             // LB-01 — persist the hand, record eliminations, maybe
             // close the tournament. Still inside the table lock, so
             // the next action cannot start before the seats are saved.
-            await onHandCompleted(tableId, next);
+            // LB-01b — the merge itself runs after this lock releases
+            // (it needs every table's lock; see tryMergeTables).
+            mergeTournamentId = await onHandCompleted(tableId, next);
           }
           armTurnTimer(tableId, next);
           if (isAck(ack)) ack(result);
         } catch {
           fail(socket, ack, 'internal_error', 'failed to apply the action');
         }
-      });
+      }).then(afterLock, afterLock);
     });
   });
 
