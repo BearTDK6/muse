@@ -5,6 +5,7 @@ import type { AuditLogEntry, AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
 import { computeBlindClock, toPublicBlindClock } from './blind-clock.ts';
 import type { ChatMuteStore, ChatRateLimiter, ChatStore } from './chat.ts';
+import { corsHeadersForOrigin, corsPreflightHeaders, DEFAULT_ALLOWED_ORIGINS } from './cors.ts';
 import { createGateway } from './gateway.ts';
 import { InMemoryGameStateStore, type GameStateStore } from './game-state.ts';
 import {
@@ -92,6 +93,14 @@ export interface AppConfig {
    */
   results?: TournamentResultStore;
   eliminations?: TournamentEliminationStore;
+  /**
+   * CORS allowlist (issue #58) shared by the REST API and the gateway:
+   * only these origins get `Access-Control-Allow-Origin` / a WS
+   * handshake. Defaults to `DEFAULT_ALLOWED_ORIGINS` (the local web
+   * app on :3000) when omitted; production passes the resolved
+   * `CORS_ALLOWED_ORIGINS` env list via `index.ts`.
+   */
+  corsAllowedOrigins?: string[];
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -355,6 +364,26 @@ export function createAppServer(config: AppConfig): Server {
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+
+      // CORS (issue #58) — one allowlist for REST and the gateway
+      // (see `cors.ts`). An allowed browser origin gets
+      // `Access-Control-Allow-Origin` (echoed) + credentials; any other
+      // origin gets no CORS headers, so the browser blocks the
+      // response. A request with no `Origin` header is not a browser
+      // cross-origin request and passes through untouched. Preflight
+      // is answered here so OPTIONS never reaches the routes below.
+      const allowedOrigins = config.corsAllowedOrigins ?? [...DEFAULT_ALLOWED_ORIGINS];
+      const requestOrigin = req.headers.origin;
+      if (req.method === 'OPTIONS') {
+        const preflight = corsPreflightHeaders(requestOrigin, allowedOrigins);
+        res.writeHead(204, preflight ?? {});
+        res.end();
+        return;
+      }
+      const corsHeaders = corsHeadersForOrigin(requestOrigin, allowedOrigins);
+      if (corsHeaders !== null) {
+        for (const [name, value] of Object.entries(corsHeaders)) res.setHeader(name, value);
+      }
 
       if (req.method === 'GET' && url.pathname === '/health') {
         sendJson(res, 200, { status: 'ok', service: 'company-poker-club', version: '0.1.0' });
@@ -1616,6 +1645,7 @@ export function createAppServer(config: AppConfig): Server {
     audit,
     reconnectGraceMs: config.reconnectGraceMs,
     turnTimeoutMs: config.turnTimeoutMs,
+    corsAllowedOrigins: config.corsAllowedOrigins,
   });
 
   return server;

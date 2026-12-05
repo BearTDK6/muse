@@ -1,4 +1,5 @@
 import { parseAllowedEmails } from './auth.ts';
+import { resolveAllowedOrigins } from './cors.ts';
 import { InMemoryAuditLogStore } from './audit.ts';
 import {
   PrismaAuditLogStore,
@@ -37,6 +38,14 @@ if (allowedEmails.size === 0) {
   console.warn('[auth] AUTH_ALLOWED_EMAILS is empty — no email can log in until the whitelist is configured.');
 }
 
+// CORS (issue #58) — browser origins allowed to use the REST API and
+// the Socket.IO gateway. Comma-separated via CORS_ALLOWED_ORIGINS
+// (e.g. `https://poker.company.example`); unset/empty falls back to
+// the local web app (`http://localhost:3000`, `http://127.0.0.1:3000`).
+// Set the real production domain before going public.
+const corsAllowedOrigins = resolveAllowedOrigins(process.env.CORS_ALLOWED_ORIGINS);
+console.log(`[cors] allowed origins: ${corsAllowedOrigins.join(', ')}`);
+
 const users = process.env.DATABASE_URL ? new PrismaUserStore() : new InMemoryUserStore();
 const audit = process.env.DATABASE_URL ? new PrismaAuditLogStore() : new InMemoryAuditLogStore();
 const tournaments = process.env.DATABASE_URL ? new PrismaTournamentStore() : new InMemoryTournamentStore();
@@ -65,6 +74,7 @@ const server = createAppServer({
   tables,
   results,
   eliminations,
+  corsAllowedOrigins,
 });
 
 server.listen(PORT, () => {

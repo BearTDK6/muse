@@ -24,6 +24,7 @@ import {
 import { Server as SocketServer, type Socket } from 'socket.io';
 import { bearerToken, verifyJwt, type AuthConfig, type JwtPayload } from './auth.ts';
 import type { AuditLogStore } from './audit.ts';
+import { createSocketCorsChecker, DEFAULT_ALLOWED_ORIGINS } from './cors.ts';
 import {
   CHAT_MESSAGE_MAX_LENGTH,
   chatDisplayName,
@@ -129,10 +130,10 @@ import { deriveFullName, type UserStore } from './users.ts';
  *   stale hand state and lose one of them; the same serialization
  *   covers `game:start_hand`.
  *
- * CORS is open (`origin: true`) for now because the web app runs on a
- * different origin in dev and the REST API sets no CORS policy either;
- * the JWT is the auth boundary, not the origin. Tightening CORS is a
- * QA-03 (security review) follow-up.
+ * CORS is an allowlist (issue #58, see `cors.ts`): only the origins
+ * in `CORS_ALLOWED_ORIGINS` (dev default: the local web app on
+ * :3000) may connect from a browser or read REST responses; the JWT
+ * is still the auth boundary, origin is a second layer.
  *
  * WS-03 — disconnect / reconnect with a 60s grace period:
  * - A disconnect never costs a seat or chips: seats live in the table
@@ -275,6 +276,14 @@ export interface GatewayDeps {
   reconnectGraceMs?: number;
   /** Turn length (ms). Defaults to `TURN_TIMEOUT_MS` (20s). */
   turnTimeoutMs?: number;
+  /**
+   * CORS allowlist (issue #58) for the Socket.IO handshake: only
+   * these origins may connect from a browser. Defaults to
+   * `DEFAULT_ALLOWED_ORIGINS` (the local web app on :3000) when
+   * omitted. A connection with no `Origin` header (non-browser client)
+   * is allowed through — see `cors.ts`.
+   */
+  corsAllowedOrigins?: string[];
 }
 
 export interface GatewaySocketData {
@@ -387,7 +396,15 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   const finalizingTournaments = new Set<string>();
 
   const io = new SocketServer(httpServer, {
-    cors: { origin: true, credentials: true },
+    // CORS (issue #58) — the allowlist replaces the old open
+    // `origin: true`: only the web app's origin(s) may connect from a
+    // browser; anything else is refused at the handshake. The JWT is
+    // still the auth boundary — origin is a second layer, not a
+    // replacement for it.
+    cors: {
+      origin: createSocketCorsChecker(deps.corsAllowedOrigins ?? [...DEFAULT_ALLOWED_ORIGINS]),
+      credentials: true,
+    },
   });
 
   /**
