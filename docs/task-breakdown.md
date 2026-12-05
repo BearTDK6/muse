@@ -727,8 +727,8 @@ created after each dev task lands, per the repo workflow.
   — persist kết quả hand về seat/DB là việc của LB-01.
 
 ### WS-03 — [Muse] Disconnect / reconnect with 60s grace
-- Status: **dev-done** (2026-12-05 15:59 +07, dev commit `8934a5f`) —
-  Issue GitHub #19 (dev, đang mở); QA issue chưa tạo.
+- Status: **qa-passed** (dev commit `8934a5f`, QA 2026-12-05 16:17 +07, issue QA #46 đã comment + đóng) —
+  Issue GitHub #19 (dev, đã đóng); QA issue #46 (đã đóng).
 - Scope: keep seat + chips on disconnect, `game:reconnect` returns the
   latest snapshot, no action replay, timer auto-plays after grace.
 - Acceptance: refresh mid-hand restores the exact state; chips unchanged.
