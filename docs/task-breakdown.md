@@ -1530,3 +1530,36 @@ created after each dev task lands, per the repo workflow.
   test pack chỉ, không có UI mới. **Toàn bộ task trong breakdown + cả
   2 follow-up QA-03 (#58, #59) đã qa-passed — game Company Poker Club
   hoàn thành theo danh sách task đã duyệt.**
+
+## WEB — Web UI completion (post-breakdown)
+
+### WEB-02 — [Muse] Sign-in UI + wired dashboard/tournaments/profile
+- Status: **dev-done** (2026-12-06) — Issue GitHub #62 (dev); QA issue
+  sẽ tạo sau khi merge.
+- Bối cảnh: khi mở lại link demo (2026-12-06) mới phát hiện web app
+  chưa từng có màn hình đăng nhập — mọi component chỉ đọc JWT từ
+  `localStorage` (`cpc_token`), không UI nào gọi `POST
+  /api/auth/login`; trang chủ, danh sách giải đấu và profile vẫn là
+  khung tĩnh WEB-01. Game chơi được qua API/WS nhưng không qua trình
+  duyệt. Task này bổ sung đúng tầng UI còn thiếu, không đổi backend.
+- Đã làm: `lib/session.ts` (helper thuần: validate email, map mã lỗi
+  đăng nhập → thông báo thân thiện, chọn giải đấu tiếp theo, tìm hàng
+  leaderboard của tôi); component `SignIn` (form email + tên → login →
+  lưu token → reload); `DashboardHome` nối API thật (chào theo tên,
+  giải tiếp theo, thống kê của tôi, giải gần đây, preview
+  leaderboard, đăng xuất); `TournamentList` nối API thật + form tạo
+  giải cho admin; `ProfileView` xem/sửa profile qua `PATCH
+  /api/users/me` + đăng xuất; các trang `/`, `/tournaments`,
+  `/profile` chuyển sang shell `connection()` + `<Suspense>` như
+  LB-02; sửa các dòng chữ cũ "sign in through the API" trong
+  GameRoomLoader/PokerTable/WaitingRoom/LeaderboardBoard/
+  AdminDashboard trỏ về đăng nhập ở dashboard. Test mới
+  `apps/web/test/session.test.ts` (12 test).
+- Kiểm chứng dev: `npm test` 330/330; lint 0 errors (2 warning
+  `<img>` đã biết); typecheck pass; `next build` pass. Kiểm chứng
+  live bằng trình duyệt thật trên bản demo công khai (tunnel
+  localhost.run, DB Postgres `pokerclub_demo`): form đăng nhập hiện,
+  đăng nhập `nguyen@pokerclub.demo` thành công không cần mật khẩu,
+  dashboard hiện "Welcome back, Nguyen" + giải "Sunday Demo -
+  Company Poker Club", trang Tournaments liệt kê đúng giải, phòng
+  chờ đăng ký thành công (1/20 players).

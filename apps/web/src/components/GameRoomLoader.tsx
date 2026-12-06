@@ -128,9 +128,11 @@ export default function GameRoomLoader() {
       <div className="rounded-lg border border-border bg-surface p-5">
         <h2 className="mb-2 text-base font-semibold">Sign in to play</h2>
         <p className="text-sm text-text-muted">
-          The game room needs your sign-in token. Sign in through the API
-          and save it as <code className="text-text">{TOKEN_KEY}</code> in
-          local storage, then reload this page.
+          The game room needs you to be signed in.{' '}
+          <a href="/" className="font-medium text-primary-hover hover:underline">
+            Sign in on the dashboard
+          </a>
+          , then come back here.
         </p>
       </div>
     );

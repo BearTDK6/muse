@@ -13,8 +13,8 @@ import { useCallback, useEffect, useState } from 'react';
  * browser clock cannot shift the countdown.
  *
  * Auth is the JWT from AUTH-01, read from `localStorage` (`cpc_token`).
- * There is no login page yet, so without a token the room shows an
- * honest "sign in" state instead of fake data.
+ * Sign-in lives on the dashboard (WEB-02); without a token the room
+ * shows an honest "sign in" state instead of fake data.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -231,9 +231,11 @@ export default function WaitingRoom({ tournamentId }: Readonly<{ tournamentId: s
         <h2 className="mb-2 text-base font-semibold">Sign in to join the waiting room</h2>
         <p className="text-sm text-text-muted">
           This tournament&rsquo;s participants, ready state and countdown are
-          shown once you sign in. The sign-in page arrives with a later task;
-          until then, sign in through the API and save your token as{' '}
-          <code className="text-text">{TOKEN_KEY}</code> in local storage.
+          shown once you sign in.{' '}
+          <a href="/" className="font-medium text-primary-hover hover:underline">
+            Sign in on the dashboard
+          </a>
+          , then come back here.
         </p>
       </div>
     );

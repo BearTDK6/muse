@@ -1,14 +1,24 @@
+import { Suspense } from 'react';
+import { connection } from 'next/server';
+import TournamentList from '@/components/TournamentList';
+
+/**
+ * Tournament list (PRD §5.3 Screen 2) — WEB-02 wired it to the real
+ * API. Session-dependent like the dashboard, so it follows the same
+ * shell pattern: `await connection()` inside a `<Suspense>` boundary
+ * marks the route dynamic and the list streams in per request. Open a
+ * tournament to reach its waiting room (TRN-03), where registration
+ * happens.
+ */
+async function TournamentListShell() {
+  await connection();
+  return <TournamentList />;
+}
+
 export default function TournamentsPage() {
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4">
-      <h1 className="text-2xl font-semibold tracking-tight">Tournaments</h1>
-      <p className="text-sm text-text-muted">
-        The tournament list is not wired to the API yet. To see a
-        tournament&rsquo;s waiting room — participants, ready state and the
-        server-time countdown — open{' '}
-        <code className="text-text">/tournaments/&lt;tournament-id&gt;</code>{' '}
-        (TRN-03) once you have signed in through the API.
-      </p>
-    </div>
+    <Suspense fallback={<p className="text-sm text-text-muted">Loading the tournaments…</p>}>
+      <TournamentListShell />
+    </Suspense>
   );
 }

@@ -22,9 +22,9 @@ import {
  * (audit rows, newest first, paginated).
  *
  * Auth is the JWT from AUTH-01, read from `localStorage` (`cpc_token`).
- * There is no login page yet, so without a token the page shows an
- * honest "sign in" state; a signed-in player sees an "admin only"
- * state instead of fake data.
+ * Sign-in lives on the dashboard (WEB-02); without a token the page
+ * shows an honest "sign in" state; a signed-in player sees an
+ * "admin only" state instead of fake data.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -182,8 +182,11 @@ export default function AdminDashboard() {
       <div className="mx-auto flex max-w-5xl flex-col gap-4">
         <h1 className="text-2xl font-semibold tracking-tight">Admin dashboard</h1>
         <p className="text-sm text-text-muted">
-          Sign in with an admin account to see the dashboard. There is no login page yet — sign in
-          from the API, then come back here.
+          Sign in with an admin account to see the dashboard.{' '}
+          <a href="/" className="font-medium text-primary-hover hover:underline">
+            Sign in on the dashboard
+          </a>
+          , then come back here.
         </p>
       </div>
     );

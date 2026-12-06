@@ -24,8 +24,8 @@ import {
  * live chip table as if it were final.
  *
  * Auth is the JWT from AUTH-01, read from `localStorage` (`cpc_token`).
- * There is no login page yet, so without a token the page shows an
- * honest "sign in" state instead of fake data.
+ * Sign-in lives on the dashboard (WEB-02); without a token the page
+ * shows an honest "sign in" state instead of fake data.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -360,8 +360,10 @@ export default function LeaderboardBoard() {
 
       {hasToken === false ? (
         <p className="text-sm text-text-muted">
-          Sign in through the API to view the leaderboard — the page reads your token from this
-          browser.
+          <a href="/" className="font-medium text-primary-hover hover:underline">
+            Sign in on the dashboard
+          </a>{' '}
+          to view the leaderboard.
         </p>
       ) : loading ? (
         <p className="text-sm text-text-muted">Loading the leaderboard…</p>
