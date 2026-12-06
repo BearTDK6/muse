@@ -1534,8 +1534,8 @@ created after each dev task lands, per the repo workflow.
 ## WEB — Web UI completion (post-breakdown)
 
 ### WEB-02 — [Muse] Sign-in UI + wired dashboard/tournaments/profile
-- Status: **dev-done** (2026-12-06) — Issue GitHub #62 (dev); QA issue
-  sẽ tạo sau khi merge.
+- Status: **dev-done** (2026-12-06) — Issue GitHub #62 (dev, đã đóng);
+  QA issue #63.
 - Bối cảnh: khi mở lại link demo (2026-12-06) mới phát hiện web app
   chưa từng có màn hình đăng nhập — mọi component chỉ đọc JWT từ
   `localStorage` (`cpc_token`), không UI nào gọi `POST
