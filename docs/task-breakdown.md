@@ -1534,8 +1534,30 @@ created after each dev task lands, per the repo workflow.
 ## WEB — Web UI completion (post-breakdown)
 
 ### WEB-02 — [Muse] Sign-in UI + wired dashboard/tournaments/profile
-- Status: **dev-done** (2026-12-06) — Issue GitHub #62 (dev, đã đóng);
-  QA issue #63.
+- Status: **qa-passed** (2026-12-06) — Issue GitHub #62 (dev, đã đóng);
+  QA issue #63 (đã comment kết quả + đóng).
+- Kiểm chứng QA: `npm ci` + `npm test` 330/330; lint 0 errors (2 warning
+  `<img>` đã biết); typecheck pass; `next build` pass; script QA độc lập
+  `qa-web02-verify.ts` cho `lib/session.ts` 10/10 (dữ liệu QA tự chọn).
+  Live trên server thật + Postgres riêng của QA (`pokerclub_qa_web02`):
+  25/25 check API pass (ngoài whitelist → 403, email sai → 400, admin
+  tạo giải, player tạo giải → 403, đăng ký giải, PATCH/GET `/users/me`,
+  token giả/hết hạn → 401). Live bằng trình duyệt thật trên stack QA
+  (web build same-origin qua proxy + tunnel): 9/10 bước PASS — form đăng
+  nhập, lỗi whitelist đúng wording, dashboard chào "Ali" + giải
+  "QA WEB-02 Sunday", Tournaments đúng giải + player không thấy form tạo
+  giải, Profile sửa nickname/department lưu bền + reload giữ, đăng xuất
+  về form đăng nhập, admin thấy form tạo giải + tạo "QA UI Created",
+  waiting room/leaderboard/admin/game-room hồi quy tốt với token từ UI.
+  Bước token giả không chạy trực tiếp được trên trình duyệt QA (không mở
+  được DevTools Console) — đã bao phủ bằng API 401 live + code map 401 →
+  xóa token → render `SignIn` + luồng đăng xuất chứng minh live. Ghi chú
+  nhỏ: `displayNameOf` trả nickname có khoảng trắng thừa nguyên dạng
+  (browser collapse khi render nên không thấy). Bẫy: domain free
+  localhost.run rotate 2 lần giữa chừng (browser đầu fail "no tunnel")
+  — QA chuyển sang proxy same-origin + 1 tunnel duy nhất và chạy lại từ
+  đầu; mật khẩu role Postgres `poker` bị QA đổi tạm rồi khôi phục về
+  `poker` + restart demo `poker-api` (demo `/health` 200).
 - Bối cảnh: khi mở lại link demo (2026-12-06) mới phát hiện web app
   chưa từng có màn hình đăng nhập — mọi component chỉ đọc JWT từ
   `localStorage` (`cpc_token`), không UI nào gọi `POST
