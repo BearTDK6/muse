@@ -1585,3 +1585,35 @@ created after each dev task lands, per the repo workflow.
   dashboard hiện "Welcome back, Nguyen" + giải "Sunday Demo -
   Company Poker Club", trang Tournaments liệt kê đúng giải, phòng
   chờ đăng ký thành công (1/20 players).
+
+### DOC-01 — [Muse] Complete deployment docs + Docker Compose (web + API)
+- Status: **qa-passed** (2026-12-07) — Issue GitHub #64 (dev, đã đóng);
+  QA issue #65 (đã comment kết quả + đóng).
+- Đã làm (commit `e60ecef`): web service trong `docker-compose.yml`
+  (`apps/web/Dockerfile`: `next build` + `next start` trên :3000);
+  `.env.example` thêm `NODE_ENV`, `CORS_ALLOWED_ORIGINS`,
+  `NEXT_PUBLIC_API_URL`; `docs/deployment.md` viết lại thành hướng dẫn
+  deploy end-to-end (compose + manual, same-origin vs separate-origins,
+  mẫu Caddy/nginx, tạo admin đầu tiên + giải đấu đầu tiên,
+  troubleshooting); `README.md` và `apps/web/README.md` sửa các đoạn
+  lỗi thời (server không còn "chỉ có GET /health", test là 330 không
+  phải 20, web đã có data thật + image riêng).
+- Kiểm chứng QA: `npm test` 330/330; lint 0 errors (2 warning `<img>`
+  đã biết); typecheck pass; `next build` pass với
+  `NEXT_PUBLIC_API_URL` khác nhau — bundle in đúng origin được build
+  (kiểm chứng `https://api.qa.example` in vào chunk, không còn
+  `localhost:3001`); `docker compose config` hợp lệ; không đổi code
+  runtime (chỉ docs/compose/Dockerfile, `git diff` không có file
+  `.ts`/`.tsx`/`.js`); không có secret thật được commit. CI trên
+  `main` xanh cả 2 job, gồm job `docker build + compose smoke test`
+  (`docker compose up -d --wait` + `curl /health`) — bước này không
+  chạy được trên VM dev (daemon không pull được image từ Docker Hub).
+- QA sửa 2 lỗi nhỏ trong cùng lần chạy (commit `1b0b89e`): (1)
+  `docker-compose.yml` dùng `${NEXT_PUBLIC_API_URL:-...}` nên giá trị
+  rỗng (cách deploy same-origin theo docs) bị thay bằng default
+  localhost — đổi sang `${NEXT_PUBLIC_API_URL-...}`, kiểm chứng
+  `docker compose config` cả 3 trường hợp (unset → localhost:3001,
+  rỗng → `""`, origin riêng → giữ nguyên); (2) ví dụ tạo giải trong
+  `docs/deployment.md` dùng `blindIntervalMinutes` — API chỉ nhận
+  `blindInterval` (theo `docs/api-contract.md`), trường lạ bị bỏ qua
+  lặng lẽ nên đổi thành `blindInterval`.
