@@ -95,7 +95,7 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-03 — Bộ 30 câu hỏi Tết — Issue #81
 
-- Status: **dev-done** (2026-12-08) — QA issue chờ tạo.
+- Status: **dev-done** (2026-12-08) — QA issue #87 (chờ QA).
 - File dữ liệu `apps/web/src/lib/tet/questions.ts` (type `Question` theo
   PRD §5.4: id, roundId, type, question, answer, explanation, options?,
   points, duration; thêm `category` cho tỷ trọng §9, `scrambled` cho

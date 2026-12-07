@@ -1803,7 +1803,7 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
 
 ### TET-03 — [Muse] Bộ 30 câu hỏi Tết
 - Status: **dev-done** (2026-12-08) — Issue GitHub #81 (đã đóng);
-  QA issue chờ tạo.
+  QA issue #87 (chờ QA).
 - Đã làm: file dữ liệu `apps/web/src/lib/tet/questions.ts` (type
   `Question` theo PRD §5.4 + `category` cho tỷ trọng §9, `scrambled`
   cho V2, `svgHint` cho V3) + helper `questionsForRound`/`getQuestion`;
