@@ -33,7 +33,7 @@ import type { PublicBlackjackTable } from './blackjack.ts';
  * payouts. The dealer is a player at the table, never a bot.
  *
  * Visibility: a player only ever sees their own cards. The dealer's
- * hole card stays hidden until the dealer plays; other players' cards
+ * hole card stays hidden until the hand settles; other players' cards
  * stay hidden until the hand settles (only their card count and
  * status are public). At settle everything is revealed, so the
  * `blackjack:hand_completed` broadcast can carry the full view.
@@ -345,20 +345,19 @@ export function privateBlackjackHandView(
   hand: BlackjackLiveHand,
   viewerUserId: string,
 ): PublicBlackjackHandView {
-  const dealerRevealed = hand.phase === 'DEALER_PLAY' || hand.phase === 'SETTLED';
+  const dealerRevealed = hand.phase === 'SETTLED';
+  const dealerSeesAll = dealerRevealed || viewerUserId === hand.dealerUserId;
   const playersRevealed = hand.phase === 'SETTLED';
   const dealer: PublicBlackjackDealerView = {
     userId: hand.dealerUserId,
     cardCount: hand.dealerCards.length,
     upCard: dealerRevealed ? null : (hand.dealerCards[0] ?? null),
-    value: dealerRevealed
+    value: dealerSeesAll
       ? handValue(hand.dealerCards)
       : hand.dealerCards.length > 0
         ? handValue([hand.dealerCards[0]!])
         : null,
-    ...(dealerRevealed || viewerUserId === hand.dealerUserId
-      ? { cards: [...hand.dealerCards] }
-      : {}),
+    ...(dealerSeesAll ? { cards: [...hand.dealerCards] } : {}),
   };
   const players: PublicBlackjackPlayerView[] = hand.players.map((player) => {
     const visible = playersRevealed || viewerUserId === player.userId;

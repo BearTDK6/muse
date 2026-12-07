@@ -54,7 +54,12 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   trùng không trừ/hoàn 2 lần) + audit log như các API poker.
 
 ### XB-04 — WebSocket gameplay xì rách — Issue #69
-- Status: **dev-done** (2026-12-07) — QA issue chờ tạo.
+- Status: **qa-passed** (2026-12-07) — QA issue #84 đã đóng. QA sửa 3 lỗi
+  nhỏ: bài cái chỉ lật ở SETTLED (không lộ ở `action_updated` khi phase
+  DEALER_PLAY), snapshot `blackjack:reconnect` mang deadline mới (cấp
+  lượt mới trước khi gửi snapshot), `value` của cái tính đủ bài khi
+  người xem là chính cái. 12 kiểm chứng biên độc lập giữ lại ở
+  `apps/server/test/qa-xb04-checks.test.ts`.
 - WS events trên gateway hiện có, room riêng `blackjack-table:<id>`
   (tách khỏi room poker `table:<id>`): `blackjack:join_table` /
   `leave_table` (snapshot riêng `blackjack:state` — chỉ bài của mình,

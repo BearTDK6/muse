@@ -1793,14 +1793,9 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         }
         tablesForSocket.add(tableId);
       }
-      socket.emit('blackjack:state', await blackjackSnapshot(table, userId));
-      if (resumed) {
-        io.to(blackjackTableRoomId(tableId)).emit('blackjack:player_reconnected', {
-          tableId,
-          userId,
-          serverTime: new Date(nowMs).toISOString(),
-        });
-      }
+      // Grant the fresh turn BEFORE the snapshot goes out, so the
+      // reconnecting player sees the deadline they actually have —
+      // not the expired one that slipped by while they were away.
       const hand = blackjackGameStates.getHand(tableId);
       const current = hand ? currentPlayer(hand) : null;
       if (
@@ -1816,8 +1811,19 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         };
         blackjackGameStates.setHand(tableId, fresh);
         armBlackjackTurnTimer(tableId, fresh);
+        // The deadline moved, so the room needs the fresh state too —
+        // not just the reconnecting player.
+        await emitBlackjackStateToRoom(tableId);
       } else if (hand) {
         armBlackjackTurnTimer(tableId, hand);
+      }
+      socket.emit('blackjack:state', await blackjackSnapshot(table, userId));
+      if (resumed) {
+        io.to(blackjackTableRoomId(tableId)).emit('blackjack:player_reconnected', {
+          tableId,
+          userId,
+          serverTime: new Date(nowMs).toISOString(),
+        });
       }
       ok(ack, { tableId, reconnected: resumed, graceRemainingMs: graceRemaining });
     });

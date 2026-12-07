@@ -1691,7 +1691,7 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   bị DB từ chối); DB scratch đã xóa.
 
 ### XB-04 — [Muse] WebSocket gameplay xì rách
-- Status: **dev-done** (2026-12-07) — Issue GitHub #69; QA issue chờ tạo.
+- Status: **qa-passed** (2026-12-07) — Issue GitHub #69; QA issue #84 đã đóng.
 - Đã làm: file mới `apps/server/src/blackjack-game.ts` — live hand
   machine thuần + view riêng/công khai (`createLiveHand`,
   `applyBlackjackAction`, `runDealerPlayAndSettle`, `dealerNet`,
@@ -1711,6 +1711,27 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   seam `blackjackDeck`).
 - Kiểm chứng dev: `npm test` 390/390 (378 cũ + 12 mới); lint 0 errors
   (2 warning `<img>` đã biết ở PokerTable.tsx); typecheck pass.
+- Kiểm chứng QA (#84, 2026-12-07): 12 kiểm chứng biên độc lập
+  (`apps/server/test/qa-xb04-checks.test.ts`, giữ lại làm regression)
+  đều PASS — xì bàn 3×, cái quắc trả 2×, blackjack vs blackjack hòa,
+  ngũ linh thua cái xì dách, cái tự thấy bài mình / khán giả chỉ thấy
+  lá ngửa, sai phase bị từ chối, hết bài không rút được, input hand
+  không bị mutate; reconnect sau deadline được lượt mới, action không
+  có ván live / reconnect khi chưa ngồi bàn bị từ chối,
+  `action_updated` chỉ mang view công khai, cái tự rút < 16 lên 18
+  qua WS thật; settle Prisma idempotent trên Postgres thật (DB scratch:
+  settle 2 lần chỉ trừ chip 1 lần, bob 10.400 / cái 9.600, bàn OPEN).
+  Live demo: 1 ván thật qua WS (cái quắc 24, người 18 thắng 400, tổng
+  chip bảo toàn 30.000; 12 state trước settle không lộ bài) + 1 ván
+  cái xì dách thắng ngay; dữ liệu test đã dọn (0 bàn, 0 ván, 5 ví về
+  10.000). QA sửa 3 lỗi nhỏ trong cùng lần chạy: (1) bài cái lộ ở
+  `blackjack:action_updated` khi phase chuyển DEALER_PLAY — giờ chỉ
+  lật ở SETTLED; (2) snapshot `blackjack:reconnect` gửi trước khi cấp
+  lượt mới nên deadline đã hết hạn vẫn hiện cho người reconnect — giờ
+  cấp lượt mới trước rồi mới gửi snapshot (+ broadcast state cho cả
+  bàn); (3) `value` của cái ở view của chính cái vẫn tính theo lá
+  ngửa dù cái thấy đủ 2 lá — giờ tính đủ bài khi người xem là cái.
+  Sau fix: `npm test` 402/402, lint 0 errors, typecheck pass.
 - Lưu ý: cái chỉ cần ≥ 5× maxBet để làm cái (XB-03) nhưng một bàn
   toàn thắng đặc biệt có thể nợ hơn số đó — người chơi luôn được trả
   đủ, ghế cái floor ở 0 (phần thiếu coi như nhà cái bù); QA/XB-06 có
