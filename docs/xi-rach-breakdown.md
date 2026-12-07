@@ -41,14 +41,17 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
 - Pure function, không chạm DB/WS để test dễ.
 
 ### XB-03 — API bàn xì rách + đặt cược + luân phiên làm cái — Issue #68
-- Status: todo.
+- Status: **dev-done** (2026-12-07) — xem `docs/task-breakdown.md`.
 - REST: `POST /api/blackjack/tables`, `GET /api/blackjack/tables`,
-  `POST /api/blackjack/tables/:id/join` (buy-in ví → ghế),
-  `POST .../leave` (trả chip ghế → ví), `POST .../bet` (minBet–maxBet).
+  `GET /api/blackjack/tables/:id`, `POST .../join` (buy-in ví → ghế),
+  `POST .../leave` (trả chip ghế → ví), `POST .../topup` (nạp thêm ví
+  → ghế, cho người có chip < minBet), `POST .../bet` (minBet–maxBet).
 - Luân cái: mỗi ván ghế cái chuyển sang người tiếp theo theo chiều kim
-  đồng hồ; cần chip ≥ 5× maxBet, không đủ thì tự bỏ qua; chip < minBet
-  phải nạp thêm hoặc rời bàn. Auth + validation + idempotency + audit
-  log như các API poker.
+  đồng hồ; cần chip ≥ 5× maxBet, không đủ thì tự bỏ qua; người mở cược
+  không làm cái ván đó (cái không đặt cược); chip < minBet phải nạp thêm
+  hoặc rời bàn. Ví chip chung `User.chipBalance` (mặc định 10.000, CHECK
+  ≥ 0). Auth + validation + idempotency (cược trùng hoàn lại, join/leave
+  trùng không trừ/hoàn 2 lần) + audit log như các API poker.
 
 ### XB-04 — WebSocket gameplay xì rách — Issue #69
 - Status: todo.

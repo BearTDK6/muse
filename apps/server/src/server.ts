@@ -3,6 +3,15 @@ import { balanceTables, publicHandView } from '@company-poker-club/poker-engine'
 import type { Server as SocketServer } from 'socket.io';
 import type { AuditLogEntry, AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
+import {
+  InMemoryBlackjackTableStore,
+  toPublicBlackjackHand,
+  toPublicBlackjackTable,
+  validateBlackjackTableCreate,
+  validateChipAmount,
+  type BlackjackTableRecord,
+  type BlackjackTableStore,
+} from './blackjack.ts';
 import { computeBlindClock, toPublicBlindClock } from './blind-clock.ts';
 import type { ChatMuteStore, ChatRateLimiter, ChatStore } from './chat.ts';
 import { corsHeadersForOrigin, corsPreflightHeaders, DEFAULT_ALLOWED_ORIGINS } from './cors.ts';
@@ -42,6 +51,7 @@ import {
   type UserRecord,
   type UserStatus,
   type UserStore,
+  type WalletStore,
 } from './users.ts';
 
 /**
@@ -93,6 +103,16 @@ export interface AppConfig {
    */
   results?: TournamentResultStore;
   eliminations?: TournamentEliminationStore;
+  /**
+   * XB-03 — free-play blackjack tables (tests only): a fresh in-memory
+   * store is created when omitted. Production wires the Prisma store
+   * (`index.ts`). The in-memory store moves chips through
+   * `blackjackWallets` (defaults to the `users` store, which implements
+   * `WalletStore`); the Prisma store moves them inside its own
+   * transaction and ignores this.
+   */
+  blackjack?: BlackjackTableStore;
+  blackjackWallets?: WalletStore;
   /**
    * CORS allowlist (issue #58) shared by the REST API and the gateway:
    * only these origins get `Access-Control-Allow-Origin` / a WS
@@ -360,6 +380,28 @@ export function createAppServer(config: AppConfig): Server {
    * caller did not inject a store.
    */
   const results = config.results ?? new InMemoryTournamentResultStore();
+  /**
+   * XB-03 — the blackjack store for the routes below. The in-memory
+   * default moves chips through the `users` store (both user stores
+   * implement `WalletStore`); a caller that injects a bare `UserStore`
+   * test double can pass `blackjackWallets` explicitly instead.
+   */
+  const blackjack: BlackjackTableStore =
+    config.blackjack ??
+    new InMemoryBlackjackTableStore(
+      config.blackjackWallets ?? (users as unknown as WalletStore),
+    );
+
+  /** XB-03 — a blackjack table with each seat's public profile attached. */
+  async function enrichBlackjackTable(table: BlackjackTableRecord): Promise<Record<string, unknown>> {
+    const publicTable = toPublicBlackjackTable(table);
+    const seats: Array<Record<string, unknown>> = [];
+    for (const seat of publicTable.seats) {
+      const player = await users.findById(seat.userId);
+      seats.push({ ...seat, user: player ? toPublicProfile(player) : null });
+    }
+    return { ...publicTable, seats };
+  }
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -1614,6 +1656,385 @@ export function createAppServer(config: AppConfig): Server {
           return;
         }
         sendJson(res, 200, toPublicProfile(target));
+        return;
+      }
+
+      // POST /api/blackjack/tables — XB-03: any authenticated user opens
+      // a free-play table (name, minBet, maxBet, optional maxPlayers
+      // 2–6, default 6). Created OPEN with no dealer and no seats; the
+      // first bet opens the first hand and picks its dealer (XB-03
+      // rotation). 201 with the table (seats carry public profiles).
+      if (req.method === 'POST' && url.pathname === '/api/blackjack/tables') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const validated = validateBlackjackTableCreate(body);
+        if (!validated.ok) {
+          sendJson(res, 400, { error: 'validation_error', message: validated.message });
+          return;
+        }
+        const created = await blackjack.createTable({
+          ...validated.input,
+          createdById: caller.id,
+        });
+        await audit.write({
+          actorId: caller.id,
+          action: 'blackjack.table.create',
+          entity: 'BlackjackTable',
+          entityId: created.id,
+          detail: {
+            name: created.name,
+            minBet: created.minBet,
+            maxBet: created.maxBet,
+            maxPlayers: created.maxPlayers,
+          },
+        });
+        sendJson(res, 201, await enrichBlackjackTable(created));
+        return;
+      }
+
+      // GET /api/blackjack/tables — XB-03: open + in-play tables, oldest
+      // first, with seats + public profiles (the lobby shows who is
+      // sitting where and who is dealing). Any authenticated user.
+      if (req.method === 'GET' && url.pathname === '/api/blackjack/tables') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const all = await blackjack.listTables();
+        const enriched: Array<Record<string, unknown>> = [];
+        for (const table of all) enriched.push(await enrichBlackjackTable(table));
+        sendJson(res, 200, { tables: enriched, total: enriched.length });
+        return;
+      }
+
+      // GET /api/blackjack/tables/:id — XB-03: one table with seats +
+      // public profiles. Any authenticated user; unknown id → 404.
+      const blackjackTableMatch =
+        req.method === 'GET' ? /^\/api\/blackjack\/tables\/([^/]+)$/.exec(url.pathname) : null;
+      if (blackjackTableMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const table = await blackjack.findById(blackjackTableMatch[1]!);
+        if (!table) {
+          sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          return;
+        }
+        sendJson(res, 200, await enrichBlackjackTable(table));
+        return;
+      }
+
+      // POST /api/blackjack/tables/:id/join — XB-03: buy in. Moves
+      // `buyIn` chips wallet -> a new seat (lowest free seat number).
+      // `buyIn` must be an integer >= the table's minBet and <= the
+      // wallet balance. 201 with the table, the seat and the wallet
+      // balance after the move. A second join → 409 `already_seated`
+      // (no second seat, no second deduction); a closed/full table or
+      // a short wallet → 409.
+      const blackjackJoinMatch =
+        req.method === 'POST' ? /^\/api\/blackjack\/tables\/([^/]+)\/join$/.exec(url.pathname) : null;
+      if (blackjackJoinMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const validated = validateChipAmount(body, 'buyIn');
+        if (!validated.ok) {
+          sendJson(res, 400, { error: 'validation_error', message: validated.message });
+          return;
+        }
+        const result = await blackjack.join(blackjackJoinMatch[1]!, caller.id, validated.amount);
+        if (!result.ok) {
+          if (result.reason === 'table_not_found') {
+            sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          } else if (result.reason === 'buy_in_too_small') {
+            sendJson(res, 409, {
+              error: 'buy_in_too_small',
+              message: 'Buy-in must be at least the table minimum bet',
+            });
+          } else if (result.reason === 'insufficient_wallet') {
+            sendJson(res, 409, {
+              error: 'insufficient_wallet',
+              message: 'Not enough chips in your wallet for this buy-in',
+            });
+          } else if (result.reason === 'table_full') {
+            sendJson(res, 409, { error: 'table_full', message: 'This table is full' });
+          } else if (result.reason === 'table_closed') {
+            sendJson(res, 409, { error: 'table_closed', message: 'This table is closed' });
+          } else {
+            sendJson(res, 409, {
+              error: 'already_seated',
+              message: 'You already have a seat at this table',
+            });
+          }
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'blackjack.table.join',
+          entity: 'BlackjackTable',
+          entityId: result.table.id,
+          detail: { buyIn: validated.amount, seatNumber: result.seat.seatNumber },
+        });
+        sendJson(res, 201, {
+          table: await enrichBlackjackTable(result.table),
+          seat: result.seat,
+          walletBalance: result.walletBalance,
+        });
+        return;
+      }
+
+      // POST /api/blackjack/tables/:id/leave — XB-03: leave the table.
+      // Refunds the seat's full chip balance to the wallet and removes
+      // the seat. Refused while the caller has a bet in the table's open
+      // hand (409 `has_active_bet`) or is dealing it (409
+      // `dealer_of_active_hand`) — those chips are at stake until the
+      // hand settles. No seat → 404 `not_seated`.
+      const blackjackLeaveMatch =
+        req.method === 'POST' ? /^\/api\/blackjack\/tables\/([^/]+)\/leave$/.exec(url.pathname) : null;
+      if (blackjackLeaveMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const result = await blackjack.leave(blackjackLeaveMatch[1]!, caller.id);
+        if (!result.ok) {
+          if (result.reason === 'table_not_found') {
+            sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          } else if (result.reason === 'not_seated') {
+            sendJson(res, 404, { error: 'not_seated', message: 'You have no seat at this table' });
+          } else if (result.reason === 'dealer_of_active_hand') {
+            sendJson(res, 409, {
+              error: 'dealer_of_active_hand',
+              message: 'The dealer cannot leave while a hand is in play',
+            });
+          } else {
+            sendJson(res, 409, {
+              error: 'has_active_bet',
+              message: 'You cannot leave while your bet is in an open hand',
+            });
+          }
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'blackjack.table.leave',
+          entity: 'BlackjackTable',
+          entityId: result.table.id,
+          detail: { refundedChips: result.refundedChips },
+        });
+        sendJson(res, 200, {
+          table: await enrichBlackjackTable(result.table),
+          refundedChips: result.refundedChips,
+          walletBalance: result.walletBalance,
+        });
+        return;
+      }
+
+      // POST /api/blackjack/tables/:id/topup — XB-03: move more chips
+      // wallet -> seat (the "nạp thêm" half: a player whose seat fell
+      // below minBet tops up instead of leaving and rejoining). 200
+      // with the table, the seat and the wallet balance after the move.
+      const blackjackTopUpMatch =
+        req.method === 'POST' ? /^\/api\/blackjack\/tables\/([^/]+)\/topup$/.exec(url.pathname) : null;
+      if (blackjackTopUpMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const validated = validateChipAmount(body, 'amount');
+        if (!validated.ok) {
+          sendJson(res, 400, { error: 'validation_error', message: validated.message });
+          return;
+        }
+        const result = await blackjack.topUp(blackjackTopUpMatch[1]!, caller.id, validated.amount);
+        if (!result.ok) {
+          if (result.reason === 'table_not_found') {
+            sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          } else if (result.reason === 'table_closed') {
+            sendJson(res, 409, { error: 'table_closed', message: 'This table is closed' });
+          } else if (result.reason === 'insufficient_wallet') {
+            sendJson(res, 409, {
+              error: 'insufficient_wallet',
+              message: 'Not enough chips in your wallet for this top-up',
+            });
+          } else {
+            sendJson(res, 409, {
+              error: 'not_seated',
+              message: 'You have no seat at this table',
+            });
+          }
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'blackjack.table.topup',
+          entity: 'BlackjackTable',
+          entityId: result.table.id,
+          detail: { amount: validated.amount, seatNumber: result.seat.seatNumber },
+        });
+        sendJson(res, 200, {
+          table: await enrichBlackjackTable(result.table),
+          seat: result.seat,
+          walletBalance: result.walletBalance,
+        });
+        return;
+      }
+
+      // POST /api/blackjack/tables/:id/bet — XB-03: bet in the table's
+      // open hand. The first bet opens the hand (BETTING, dealer picked
+      // by rotation, table flips to PLAYING); later bets join it. The
+      // bet is deducted from the seat at once and held in the hand
+      // until XB-04 settles it. 201 for a new bet, 200 when the request
+      // replays an identical earlier bet (same amount, same hand — no
+      // second deduction); a different amount in the same hand → 409
+      // `already_bet`. The dealer cannot bet in their own hand, and a
+      // bet is refused when no seat at the table can deal.
+      const blackjackBetMatch =
+        req.method === 'POST' ? /^\/api\/blackjack\/tables\/([^/]+)\/bet$/.exec(url.pathname) : null;
+      if (blackjackBetMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = (err as { status?: number }).status ?? 400;
+          sendJson(res, status, {
+            error: 'invalid_json',
+            message: status === 413 ? 'Request body too large' : 'Request body must be valid JSON',
+          });
+          return;
+        }
+        if (!isRecord(body)) {
+          sendJson(res, 400, { error: 'validation_error', message: 'Request body must be a JSON object' });
+          return;
+        }
+        const validated = validateChipAmount(body, 'amount');
+        if (!validated.ok) {
+          sendJson(res, 400, { error: 'validation_error', message: validated.message });
+          return;
+        }
+        const result = await blackjack.bet(blackjackBetMatch[1]!, caller.id, validated.amount);
+        if (!result.ok) {
+          if (result.reason === 'table_not_found') {
+            sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          } else if (result.reason === 'table_closed') {
+            sendJson(res, 409, { error: 'table_closed', message: 'This table is closed' });
+          } else if (result.reason === 'not_seated') {
+            sendJson(res, 409, {
+              error: 'not_seated',
+              message: 'You have no seat at this table',
+            });
+          } else if (result.reason === 'betting_closed') {
+            sendJson(res, 409, {
+              error: 'betting_closed',
+              message: 'Betting is closed for the hand in progress',
+            });
+          } else if (result.reason === 'bet_out_of_range') {
+            sendJson(res, 409, {
+              error: 'bet_out_of_range',
+              message: 'Bet must be between the table minimum and maximum',
+            });
+          } else if (result.reason === 'insufficient_seat_chips') {
+            sendJson(res, 409, {
+              error: 'insufficient_seat_chips',
+              message: 'Not enough chips at your seat for this bet',
+            });
+          } else if (result.reason === 'dealer_cannot_bet') {
+            sendJson(res, 409, {
+              error: 'dealer_cannot_bet',
+              message: 'The dealer cannot bet in their own hand',
+            });
+          } else if (result.reason === 'no_eligible_dealer') {
+            sendJson(res, 409, {
+              error: 'no_eligible_dealer',
+              message: 'No player at this table can deal this hand',
+            });
+          } else {
+            sendJson(res, 409, {
+              error: 'already_bet',
+              message: 'You already bet in this hand',
+            });
+          }
+          return;
+        }
+        if (!result.replayed) {
+          await audit.write({
+            actorId: caller.id,
+            action: 'blackjack.table.bet',
+            entity: 'BlackjackTable',
+            entityId: result.table.id,
+            detail: {
+              amount: result.bet.bet,
+              handId: result.hand.id,
+              handNumber: result.hand.handNumber,
+            },
+          });
+        }
+        sendJson(res, result.replayed ? 200 : 201, {
+          table: await enrichBlackjackTable(result.table),
+          hand: toPublicBlackjackHand(result.hand),
+          bet: result.bet,
+          replayed: result.replayed,
+        });
         return;
       }
 

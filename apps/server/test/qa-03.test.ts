@@ -626,7 +626,12 @@ test('QA-03: no client mutation — profile patch ignores role/status/chips; sta
     assert.equal(me['nickname'], 'Ace');
     assert.equal(me['role'], 'PLAYER');
     assert.equal(me['status'], 'ACTIVE');
-    assert.ok(!('chipBalance' in me) && !('chips' in me), 'no chip field is exposed or settable');
+    // XB-03 — the wallet balance IS exposed (read-only) on the user's own
+    // record so the blackjack lobby can show it, but a PATCH can never
+    // set it: the bogus `chips` field is ignored and `chipBalance` still
+    // holds the real wallet (10,000 starting balance), not 999,999.
+    assert.equal(me['chipBalance'], 10000);
+    assert.ok(!('chips' in me), 'no settable chips field is exposed');
 
     // A client cannot drive the tournament lifecycle through PATCH:
     // `status` is not an updatable field.

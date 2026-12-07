@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_STARTING_WALLET } from './blackjack.ts';
 import { normalizeEmail } from './auth.ts';
 
 /**
@@ -21,6 +22,8 @@ export interface PublicUser {
   department: string | null;
   role: UserRole;
   status: UserStatus;
+  /** XB-03 — shared chip wallet for free-play blackjack tables. */
+  chipBalance: number;
   createdAt: string;
 }
 
@@ -76,6 +79,22 @@ export interface UserStore {
 }
 
 /**
+ * XB-03 — the shared chip wallet behind `User.chipBalance` (free-play
+ * blackjack buy-in / leave / top-up). Implemented by both user stores so
+ * the blackjack store can move chips without knowing about users.
+ */
+export interface WalletStore {
+  /** Wallet balance, or null when the user does not exist. */
+  walletBalance(userId: string): Promise<number | null>;
+  /**
+   * Move `delta` chips (negative = deduct, positive = credit). Returns
+   * the new balance, or null when the user does not exist or a deduction
+   * would take the wallet below zero — the wallet never goes negative.
+   */
+  adjustWallet(userId: string, delta: number): Promise<number | null>;
+}
+
+/**
  * Derive a display name from the email local part when the login request
  * carries no fullName, e.g. `nguyen.van.a@company.com` → `Nguyen Van A`.
  */
@@ -87,7 +106,7 @@ export function deriveFullName(email: string, provided?: string): string {
   return parts.map((p) => p[0]!.toUpperCase() + p.slice(1)).join(' ');
 }
 
-export class InMemoryUserStore implements UserStore {
+export class InMemoryUserStore implements UserStore, WalletStore {
   private byId = new Map<string, UserRecord>();
   private byEmail = new Map<string, UserRecord>();
 
@@ -112,11 +131,26 @@ export class InMemoryUserStore implements UserStore {
       department: null,
       role: input.role ?? 'PLAYER',
       status: 'ACTIVE',
+      chipBalance: DEFAULT_STARTING_WALLET,
       createdAt: new Date(),
     };
     this.byId.set(user.id, user);
     this.byEmail.set(email, user);
     return user;
+  }
+
+  async walletBalance(userId: string): Promise<number | null> {
+    return this.byId.get(userId)?.chipBalance ?? null;
+  }
+
+  async adjustWallet(userId: string, delta: number): Promise<number | null> {
+    const user = this.byId.get(userId);
+    if (!user) return null;
+    // No await between the check and the write, so the check and the
+    // write are atomic within one synchronous turn.
+    if (user.chipBalance + delta < 0) return null;
+    user.chipBalance += delta;
+    return user.chipBalance;
   }
 
   async updateProfile(id: string, patch: ProfilePatch): Promise<UserRecord | null> {

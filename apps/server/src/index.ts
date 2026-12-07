@@ -4,6 +4,7 @@ import { resolveAllowedOrigins } from './cors.ts';
 import { InMemoryAuditLogStore } from './audit.ts';
 import {
   PrismaAuditLogStore,
+  PrismaBlackjackTableStore,
   PrismaRegistrationStore,
   PrismaTableStore,
   PrismaTournamentResultStore,
@@ -66,6 +67,7 @@ const registrations = process.env.DATABASE_URL
   ? new PrismaRegistrationStore()
   : new InMemoryRegistrationStore();
 const tables = process.env.DATABASE_URL ? new PrismaTableStore() : new InMemoryTableStore();
+const blackjack = process.env.DATABASE_URL ? new PrismaBlackjackTableStore() : undefined;
 const results = process.env.DATABASE_URL
   ? new PrismaTournamentResultStore()
   : new InMemoryTournamentResultStore();
@@ -85,6 +87,7 @@ const server = createAppServer({
   tournaments,
   registrations,
   tables,
+  blackjack,
   results,
   eliminations,
   corsAllowedOrigins,

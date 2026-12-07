@@ -1663,4 +1663,30 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   đều PASS (A linh hoạt nhiều lá, ngũ linh đúng 5 lá, dằn soft 16, không
   mutate deck/hand, xì bàn/ngũ linh thua cái xì dách nhưng thắng 3× trước
   21 thường của cái, hòa 21–21, cái ngũ linh 21 chỉ tính là 21).
+### XB-03 — [Muse] API bàn xì rách + đặt cược + luân phiên làm cái
+- Status: **dev-done** (2026-12-07) — Issue GitHub #68 (chờ đóng);
+  QA issue sẽ tạo sau khi commit (theo quy tắc dev → QA).
+- Đã làm: file mới `apps/server/src/blackjack.ts` —
+  `BlackjackTableStore` + `InMemoryBlackjackTableStore` (create/list/
+  find/join/leave/topup/bet), `nextDealerSeatNumber` (xoay chiều kim
+  đồng hồ, bỏ qua ghế < 5× maxBet / không active / đã cược mở ván,
+  wrap-around, giữ cái khi chỉ còn 1 người đủ chip, null khi không ai
+  đủ), `nextFreeSeatNumber`, `validateBlackjackTableCreate`,
+  `validateChipAmount`; `WalletStore` (`walletBalance`/`adjustWallet`,
+  ví không bao giờ âm) trên cả 2 user store; `PrismaBlackjackTableStore`
+  trong `db.ts` (mọi chuyển chip trong 1 transaction, `@@unique` +
+  CHECK ví là backstop chống race); migration mới
+  `20261207220500_xb03_blackjack_wallet` (sinh bằng
+  `prisma migrate diff` với shadow DB): `User.chipBalance` BIGINT
+  DEFAULT 10000 + CHECK `User_chipBalance_non_negative`; 7 route mới
+  trong `server.ts` (`POST/GET /api/blackjack/tables`, `GET .../:id`,
+  `POST .../join|leave|topup|bet`), audit `blackjack.table.*`, kèm
+  `GET /api/users/me` lộ `chipBalance` read-only (PATCH vẫn không sửa
+  được — test QA-03 cập nhật theo hợp đồng mới); docs api-contract §1.11.
+  Test mới `apps/server/test/blackjack-03.test.ts` (16 test) +
+  `migration-xb03.test.ts` (3 test).
+- Kiểm chứng dev: `npm test` 378/378 (359 cũ + 19 mới); lint 0 errors;
+  typecheck pass; `prisma migrate deploy` sạch trên DB scratch mới (7
+  migration, `chipBalance` DEFAULT 10000, CHECK có mặt, UPDATE ví về -1
+  bị DB từ chối); DB scratch đã xóa.
 

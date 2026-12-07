@@ -16,7 +16,9 @@ datasource db {
 // blind levels, chat and audit logs, and wires BlindLevel.tournamentId
 // and ChatMessage.tableId to their parent tables; 0006 (XB-01) covers
 // the blackjack tables, seats, hands, hand players and actions, with
-// the raw-SQL CHECK `chipBalance >= 0` on BlackjackSeat like DB-02.
+// the raw-SQL CHECK `chipBalance >= 0` on BlackjackSeat like DB-02;
+// 20261207220500 (XB-03) adds the shared chip wallet `User.chipBalance`
+// (default 10,000) with the same raw-SQL CHECK `chipBalance >= 0`.
 
 enum Role {
   ADMIN
@@ -115,6 +117,14 @@ model User {
   department   String?
   role         Role      @default(PLAYER)
   status       UserStatus @default(ACTIVE)
+  // XB-03 — ví chip chung cho bàn xì rách tự do: buy-in chuyển chip
+  // ví -> ghế (BlackjackSeat), rời bàn trả chip ghế -> ví. Mọi user mới
+  // nhận 10.000 chip (bằng startingChips mặc định của giải đấu, TRN-01);
+  // không bao giờ âm — PrismaUserStore.adjustWallet từ chối trừ quá số
+  // dư, và CHECK `chipBalance >= 0` trong migration 20261207220500 là
+  // backstop (như TableSeat.chipBalance ở DB-02), migrate deploy điền
+  // 10.000 cho user đã có.
+  chipBalance  BigInt    @default(10000)
   createdAt    DateTime  @default(now())
   registrations TournamentRegistration[]
   results      TournamentResult[]

@@ -2,6 +2,22 @@ import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
 import type {
+  BlackjackBetResult,
+  BlackjackJoinResult,
+  BlackjackLeaveResult,
+  BlackjackTableRecord,
+  BlackjackTableStatus,
+  BlackjackTopUpResult,
+} from './blackjack.ts';
+import {
+  nextDealerSeatNumber,
+  nextFreeSeatNumber,
+  type BlackjackHandSummary,
+  type BlackjackSeatRecord,
+  type BlackjackTableCreateInput,
+  type BlackjackTableStore,
+} from './blackjack.ts';
+import type {
   CheckInResult,
   RegisterResult,
   RegistrationRecord,
@@ -32,7 +48,7 @@ import type {
   TournamentStatus,
   TournamentStore,
 } from './tournaments.ts';
-import type { ProfilePatch, UserRecord, UserRole, UserStatus, UserStore } from './users.ts';
+import type { ProfilePatch, UserRecord, UserRole, UserStatus, UserStore, WalletStore } from './users.ts';
 import { normalizeEmail } from './auth.ts';
 
 /**
@@ -48,7 +64,7 @@ export function getPrismaClient(): PrismaClient {
   return client;
 }
 
-export class PrismaUserStore implements UserStore {
+export class PrismaUserStore implements UserStore, WalletStore {
   private db: PrismaClient;
 
   constructor(db: PrismaClient = getPrismaClient()) {
@@ -107,6 +123,35 @@ export class PrismaUserStore implements UserStore {
   async listAll(): Promise<UserRecord[]> {
     const rows = await this.db.user.findMany({ orderBy: { createdAt: 'asc' } });
     return rows.map(toRecord);
+  }
+
+  /**
+   * XB-03 — the shared chip wallet. A deduction is one atomic
+   * `updateMany` guarded by `chipBalance >= -delta`, so two concurrent
+   * buy-ins can never overdraw the wallet (the DB CHECK on
+   * `User.chipBalance` is the backstop); a credit cannot fail for an
+   * existing user. `count === 0` means missing user or insufficient
+   * funds — both map to null.
+   */
+  async walletBalance(userId: string): Promise<number | null> {
+    const row = await this.db.user.findUnique({ where: { id: userId } });
+    return row ? Number(row.chipBalance) : null;
+  }
+
+  async adjustWallet(userId: string, delta: number): Promise<number | null> {
+    if (delta === 0) return this.walletBalance(userId);
+    const updated = await this.db.user.updateMany({
+      where:
+        delta < 0
+          ? { id: userId, chipBalance: { gte: BigInt(-delta) } }
+          : { id: userId },
+      data:
+        delta < 0
+          ? { chipBalance: { decrement: BigInt(-delta) } }
+          : { chipBalance: { increment: BigInt(delta) } },
+    });
+    if (updated.count === 0) return null;
+    return this.walletBalance(userId);
   }
 }
 
@@ -556,6 +601,449 @@ export class PrismaTableStore implements TableStore {
 }
 
 /**
+ * XB-03 — Prisma-backed `BlackjackTableStore` (production wiring).
+ * Every money move (join / leave / top-up / bet) runs inside one
+ * transaction: the wallet update and the seat/hand writes land together,
+ * and the `@@unique([tableId, userId])` / `@@unique([handId, userId])`
+ * constraints are the backstops — a P2002 (a concurrent join/bet racing
+ * us) maps to `already_seated` / `already_bet` instead of surfacing as
+ * a 500, and the `User.chipBalance >= 0` CHECK backstops a wallet race.
+ * `chipBalance` is a BigInt column; it is converted to a plain number
+ * on read (bets are bounded to 1,000,000 by XB-03).
+ */
+export class PrismaBlackjackTableStore implements BlackjackTableStore {
+  private db: PrismaClient;
+
+  constructor(db: PrismaClient = getPrismaClient()) {
+    this.db = db;
+  }
+
+  async createTable(
+    input: BlackjackTableCreateInput & { createdById: string },
+  ): Promise<BlackjackTableRecord> {
+    const row = await this.db.blackjackTable.create({
+      data: {
+        name: input.name,
+        minBet: input.minBet,
+        maxBet: input.maxBet,
+        maxPlayers: input.maxPlayers,
+        createdById: input.createdById,
+      },
+      include: { seats: { orderBy: { seatNumber: 'asc' } } },
+    });
+    return toBlackjackTableRecord(row);
+  }
+
+  async listTables(): Promise<BlackjackTableRecord[]> {
+    const rows = await this.db.blackjackTable.findMany({
+      where: { status: { not: 'CLOSED' } },
+      include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map(toBlackjackTableRecord);
+  }
+
+  async findById(id: string): Promise<BlackjackTableRecord | null> {
+    const row = await this.db.blackjackTable.findUnique({
+      where: { id },
+      include: { seats: { orderBy: { seatNumber: 'asc' } } },
+    });
+    return row ? toBlackjackTableRecord(row) : null;
+  }
+
+  async join(tableId: string, userId: string, buyIn: number): Promise<BlackjackJoinResult> {
+    try {
+      return await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+        const table = await tx.blackjackTable.findUnique({
+          where: { id: tableId },
+          include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        });
+        if (!table) return { ok: false, reason: 'table_not_found' } as const;
+        if (table.status === 'CLOSED') return { ok: false, reason: 'table_closed' } as const;
+        const seats = table.seats.map(toBlackjackSeatRecord);
+        if (seats.some((s) => s.userId === userId && s.isActive)) {
+          return { ok: false, reason: 'already_seated' } as const;
+        }
+        if (buyIn < table.minBet) return { ok: false, reason: 'buy_in_too_small' } as const;
+        const seatNumber = nextFreeSeatNumber(seats, table.maxPlayers);
+        if (seatNumber === null) return { ok: false, reason: 'table_full' } as const;
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user || user.chipBalance < BigInt(buyIn)) {
+          return { ok: false, reason: 'insufficient_wallet' } as const;
+        }
+        await tx.user.update({
+          where: { id: userId },
+          data: { chipBalance: { decrement: BigInt(buyIn) } },
+        });
+        const seatRow = await tx.blackjackSeat.create({
+          data: {
+            tableId,
+            userId,
+            seatNumber,
+            chipBalance: BigInt(buyIn),
+            isActive: true,
+          },
+        });
+        const updated = await tx.blackjackTable.findUnique({
+          where: { id: tableId },
+          include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        });
+        const wallet = await tx.user.findUnique({ where: { id: userId } });
+        return {
+          ok: true,
+          table: toBlackjackTableRecord(updated!),
+          seat: toBlackjackSeatRecord(seatRow),
+          walletBalance: Number(wallet!.chipBalance),
+        } as const;
+      });
+    } catch (err) {
+      // Unique-constraint race: another join seated this user (or took
+      // the free seat number) between our check and our insert. Re-read
+      // to tell the two apart instead of surfacing a 500.
+      if (isUniqueViolation(err)) {
+        const table = await this.findById(tableId);
+        if (table?.seats.some((s) => s.userId === userId && s.isActive)) {
+          return { ok: false, reason: 'already_seated' };
+        }
+        return { ok: false, reason: 'table_full' };
+      }
+      // CHECK race: another join drained the wallet between our read and
+      // our decrement. The buy-in is refused, not half-applied.
+      if (isWalletCheckViolation(err)) return { ok: false, reason: 'insufficient_wallet' };
+      throw err;
+    }
+  }
+
+  async leave(tableId: string, userId: string): Promise<BlackjackLeaveResult> {
+    const result = await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const table = await tx.blackjackTable.findUnique({
+        where: { id: tableId },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+      if (!table) return { ok: false, reason: 'table_not_found' } as const;
+      const seatRow = table.seats.find((s) => s.userId === userId && s.isActive);
+      if (!seatRow) return { ok: false, reason: 'not_seated' } as const;
+      if (table.currentHandId) {
+        const hand = await tx.blackjackHand.findUnique({ where: { id: table.currentHandId } });
+        if (hand && ['BETTING', 'PLAYING', 'DEALER_PLAY'].includes(hand.status)) {
+          if (hand.dealerUserId === userId) {
+            return { ok: false, reason: 'dealer_of_active_hand' } as const;
+          }
+          const player = await tx.blackjackHandPlayer.findUnique({
+            where: { handId_userId: { handId: hand.id, userId } },
+          });
+          if (player) return { ok: false, reason: 'has_active_bet' } as const;
+        }
+      }
+      const refundedChips = Number(seatRow.chipBalance);
+      await tx.user.update({
+        where: { id: userId },
+        data: { chipBalance: { increment: seatRow.chipBalance } },
+      });
+      await tx.blackjackSeat.delete({ where: { id: seatRow.id } });
+      const updated = await tx.blackjackTable.findUnique({
+        where: { id: tableId },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+      const wallet = await tx.user.findUnique({ where: { id: userId } });
+      return {
+        ok: true,
+        table: toBlackjackTableRecord(updated!),
+        refundedChips,
+        walletBalance: Number(wallet!.chipBalance),
+      } as const;
+    });
+    return result;
+  }
+
+  async topUp(tableId: string, userId: string, amount: number): Promise<BlackjackTopUpResult> {
+    try {
+      return await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+        const table = await tx.blackjackTable.findUnique({
+          where: { id: tableId },
+          include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        });
+        if (!table) return { ok: false, reason: 'table_not_found' } as const;
+        if (table.status === 'CLOSED') return { ok: false, reason: 'table_closed' } as const;
+        const seatRow = table.seats.find((s) => s.userId === userId && s.isActive);
+        if (!seatRow) return { ok: false, reason: 'not_seated' } as const;
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user || user.chipBalance < BigInt(amount)) {
+          return { ok: false, reason: 'insufficient_wallet' } as const;
+        }
+        await tx.user.update({
+          where: { id: userId },
+          data: { chipBalance: { decrement: BigInt(amount) } },
+        });
+        const updatedSeat = await tx.blackjackSeat.update({
+          where: { id: seatRow.id },
+          data: { chipBalance: { increment: BigInt(amount) } },
+        });
+        const updated = await tx.blackjackTable.findUnique({
+          where: { id: tableId },
+          include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        });
+        const wallet = await tx.user.findUnique({ where: { id: userId } });
+        return {
+          ok: true,
+          table: toBlackjackTableRecord(updated!),
+          seat: toBlackjackSeatRecord(updatedSeat),
+          walletBalance: Number(wallet!.chipBalance),
+        } as const;
+      });
+    } catch (err) {
+      if (isWalletCheckViolation(err)) return { ok: false, reason: 'insufficient_wallet' };
+      throw err;
+    }
+  }
+
+  async bet(tableId: string, userId: string, amount: number): Promise<BlackjackBetResult> {
+    try {
+      return await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+        const table = await tx.blackjackTable.findUnique({
+          where: { id: tableId },
+          include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        });
+        if (!table) return { ok: false, reason: 'table_not_found' } as const;
+        if (table.status === 'CLOSED') return { ok: false, reason: 'table_closed' } as const;
+        const seats = table.seats.map(toBlackjackSeatRecord);
+        const seatRow = table.seats.find((s) => s.userId === userId && s.isActive);
+        if (!seatRow) return { ok: false, reason: 'not_seated' } as const;
+        if (amount < table.minBet || amount > table.maxBet) {
+          return { ok: false, reason: 'bet_out_of_range' } as const;
+        }
+        let hand = table.currentHandId
+          ? await tx.blackjackHand.findUnique({ where: { id: table.currentHandId } })
+          : null;
+        if (hand && (hand.status === 'SETTLED' || hand.status === 'CANCELLED')) {
+          hand = null;
+        }
+        if (hand && hand.status !== 'BETTING') {
+          return { ok: false, reason: 'betting_closed' } as const;
+        }
+        if (hand) {
+          if (hand.dealerUserId === userId) {
+            return { ok: false, reason: 'dealer_cannot_bet' } as const;
+          }
+          const existing = await tx.blackjackHandPlayer.findUnique({
+            where: { handId_userId: { handId: hand.id, userId } },
+          });
+          if (existing) {
+            if (Number(existing.bet) === amount) {
+              return {
+                ok: true,
+                table: toBlackjackTableRecord(table),
+                hand: toBlackjackHandSummary(hand),
+                bet: {
+                  handId: hand.id,
+                  handNumber: hand.handNumber,
+                  dealerUserId: hand.dealerUserId,
+                  userId,
+                  bet: Number(existing.bet),
+                  seatChipBalance: Number(seatRow.chipBalance),
+                },
+                replayed: true,
+              } as const;
+            }
+            return { ok: false, reason: 'already_bet' } as const;
+          }
+        }
+        if (seatRow.chipBalance < BigInt(amount)) {
+          return { ok: false, reason: 'insufficient_seat_chips' } as const;
+        }
+        if (!hand) {
+          const dealerSeatNumber = nextDealerSeatNumber(
+            seats,
+            table.currentDealerSeatNumber,
+            table.maxBet,
+            [userId],
+          );
+          if (dealerSeatNumber === null) {
+            return { ok: false, reason: 'no_eligible_dealer' } as const;
+          }
+          const dealerSeat = seats.find((s) => s.seatNumber === dealerSeatNumber)!;
+          const lastHand = await tx.blackjackHand.findFirst({
+            where: { tableId },
+            orderBy: { handNumber: 'desc' },
+            select: { handNumber: true },
+          });
+          hand = await tx.blackjackHand.create({
+            data: {
+              tableId,
+              handNumber: (lastHand?.handNumber ?? 0) + 1,
+              dealerUserId: dealerSeat.userId,
+              dealerCards: [],
+              status: 'BETTING',
+              startedAt: new Date(),
+            },
+          });
+          await tx.blackjackTable.update({
+            where: { id: tableId },
+            data: {
+              currentHandId: hand.id,
+              currentDealerSeatNumber: dealerSeatNumber,
+              status: 'PLAYING',
+            },
+          });
+        }
+        const lastAction = await tx.blackjackAction.findFirst({
+          where: { handId: hand.id },
+          orderBy: { sequence: 'desc' },
+          select: { sequence: true },
+        });
+        await tx.blackjackHandPlayer.create({
+          data: {
+            handId: hand.id,
+            userId,
+            cards: [],
+            bet: BigInt(amount),
+            status: 'BETTING',
+          },
+        });
+        await tx.blackjackAction.create({
+          data: {
+            handId: hand.id,
+            userId,
+            actionType: 'BET',
+            amount: BigInt(amount),
+            sequence: (lastAction?.sequence ?? 0) + 1,
+          },
+        });
+        const updatedSeat = await tx.blackjackSeat.update({
+          where: { id: seatRow.id },
+          data: { chipBalance: { decrement: BigInt(amount) } },
+        });
+        const updated = await tx.blackjackTable.findUnique({
+          where: { id: tableId },
+          include: { seats: { orderBy: { seatNumber: 'asc' } } },
+        });
+        return {
+          ok: true,
+          table: toBlackjackTableRecord(updated!),
+          hand: toBlackjackHandSummary(hand),
+          bet: {
+            handId: hand.id,
+            handNumber: hand.handNumber,
+            dealerUserId: hand.dealerUserId,
+            userId,
+            bet: amount,
+            seatChipBalance: Number(updatedSeat.chipBalance),
+          },
+          replayed: false,
+        } as const;
+      });
+    } catch (err) {
+      // Unique-constraint race: another bet for this user in this hand
+      // landed between our check and our insert.
+      if (isUniqueViolation(err)) return { ok: false, reason: 'already_bet' };
+      throw err;
+    }
+  }
+}
+
+type BlackjackTableRow = {
+  id: string;
+  name: string;
+  status: BlackjackTableStatus;
+  minBet: number;
+  maxBet: number;
+  maxPlayers: number;
+  currentDealerSeatNumber: number | null;
+  currentHandId: string | null;
+  createdById: string;
+  seats: Array<{
+    id: string;
+    tableId: string;
+    userId: string;
+    seatNumber: number;
+    chipBalance: bigint;
+    isActive: boolean;
+  }>;
+  createdAt: Date;
+};
+
+function toBlackjackSeatRecord(seat: {
+  id: string;
+  tableId: string;
+  userId: string;
+  seatNumber: number;
+  chipBalance: bigint;
+  isActive: boolean;
+}): BlackjackSeatRecord {
+  return {
+    id: seat.id,
+    tableId: seat.tableId,
+    userId: seat.userId,
+    seatNumber: seat.seatNumber,
+    chipBalance: Number(seat.chipBalance),
+    isActive: seat.isActive,
+  };
+}
+
+function toBlackjackTableRecord(row: BlackjackTableRow): BlackjackTableRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    minBet: row.minBet,
+    maxBet: row.maxBet,
+    maxPlayers: row.maxPlayers,
+    currentDealerSeatNumber: row.currentDealerSeatNumber,
+    currentHandId: row.currentHandId,
+    createdById: row.createdById,
+    seats: row.seats.map(toBlackjackSeatRecord),
+    createdAt: row.createdAt,
+  };
+}
+
+type BlackjackHandRow = {
+  id: string;
+  tableId: string;
+  handNumber: number;
+  dealerUserId: string;
+  status: 'BETTING' | 'PLAYING' | 'DEALER_PLAY' | 'SETTLED' | 'CANCELLED';
+  startedAt: Date | null;
+  completedAt: Date | null;
+};
+
+function toBlackjackHandSummary(row: BlackjackHandRow): BlackjackHandSummary {
+  return {
+    id: row.id,
+    tableId: row.tableId,
+    handNumber: row.handNumber,
+    dealerUserId: row.dealerUserId,
+    status: row.status,
+    startedAt: row.startedAt,
+    completedAt: row.completedAt,
+  };
+}
+
+/** Prisma unique-constraint violation (P2002). */
+function isUniqueViolation(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code: unknown }).code === 'P2002'
+  );
+}
+
+/**
+ * A `User.chipBalance >= 0` CHECK firing mid-transaction (a wallet race
+ * the pre-check missed). Prisma surfaces the Postgres message, which
+ * names the constraint.
+ */
+function isWalletCheckViolation(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'message' in err &&
+    typeof (err as { message: unknown }).message === 'string' &&
+    (err as { message: string }).message.includes('User_chipBalance_non_negative')
+  );
+}
+
+/**
  * LB-01 — Prisma-backed `TournamentResultStore` (production wiring).
  * `recordResults` runs inside one transaction: the existing-results
  * check, the result inserts and the `UserPoints` upserts happen
@@ -823,6 +1311,7 @@ type UserRow = {
   department: string | null;
   role: 'PLAYER' | 'ADMIN';
   status: 'ACTIVE' | 'DISABLED';
+  chipBalance: bigint;
   createdAt: Date;
 };
 
@@ -836,6 +1325,7 @@ function toRecord(row: UserRow): UserRecord {
     department: row.department,
     role: row.role,
     status: row.status,
+    chipBalance: Number(row.chipBalance),
     createdAt: row.createdAt,
   };
 }

@@ -449,6 +449,85 @@ id → 404 `{ "error": "not_found" }`. No migration: the endpoints read
 the existing stores (users, tournaments, tables, results, audit log)
 plus the gateway's live sockets and game states.
 
+### 1.11 Blackjack tables — implemented (XB-03)
+
+Free-play xì rách tables (not tournaments, no bot dealer — a player at
+the table deals, rotating clockwise each hand). The shared chip wallet
+is `User.chipBalance`: every user starts with 10,000 chips (migration
+`20261207220500_xb03_blackjack_wallet`, CHECK `chipBalance >= 0`), and
+`GET /api/users/me` exposes it read-only — a profile PATCH can never
+set it (QA-03). All endpoints require a valid Bearer token (anonymous
+→ 401 `{ "error": "unauthorized" }`).
+
+**`POST /api/blackjack/tables`** — any authenticated user opens a table.
+Body `{ "name", "minBet", "maxBet", "maxPlayers"? }`: `name` non-empty
+(≤ 100 chars), `1 ≤ minBet ≤ maxBet ≤ 1,000,000`, `maxPlayers` 2–6
+(default 6). 201 with the table (`status: "OPEN"`,
+`currentDealerSeatNumber: null`, `currentHandId: null`, `seats: []`,
+each seat carries its player's public profile). Invalid body → 400
+`{ "error": "validation_error" }`. Writes audit
+`blackjack.table.create` (entity `BlackjackTable`).
+
+**`GET /api/blackjack/tables`** — open + in-play tables, oldest first,
+200 `{ "tables": [<table with seats + profiles>], "total" }`. Closed
+tables are not listed.
+
+**`GET /api/blackjack/tables/:id`** — one table with seats + profiles.
+Unknown id → 404 `{ "error": "not_found" }`.
+
+**`POST /api/blackjack/tables/:id/join`** — buy in: moves `buyIn`
+chips wallet → a new seat (lowest free seat number). Body
+`{ "buyIn" }` (integer 1–1,000,000). `buyIn` must be ≥ the table's
+`minBet` and ≤ the wallet balance. 201
+`{ "table", "seat", "walletBalance" }`. A second join → 409
+`{ "error": "already_seated" }` (no second seat, no second deduction);
+closed table → 409 `table_closed`, full table → 409 `table_full`,
+short wallet → 409 `insufficient_wallet`, buy-in below minBet → 409
+`buy_in_too_small`; unknown table → 404. Writes audit
+`blackjack.table.join` (`{ buyIn, seatNumber }`).
+
+**`POST /api/blackjack/tables/:id/leave`** — leave the table: refunds
+the seat's full chip balance to the wallet and removes the seat. 200
+`{ "table", "refundedChips", "walletBalance" }`. Refused while the
+caller has a bet in the table's open hand (409 `has_active_bet`) or is
+dealing it (409 `dealer_of_active_hand`) — those chips are at stake
+until the hand settles (XB-04). No seat → 404 `not_seated`. Writes
+audit `blackjack.table.leave` (`{ refundedChips }`).
+
+**`POST /api/blackjack/tables/:id/topup`** — move more chips wallet →
+seat (a player whose seat fell below `minBet` tops up instead of
+leaving and rejoining). Body `{ "amount" }`. 200
+`{ "table", "seat", "walletBalance" }`. No seat → 409 `not_seated`,
+short wallet → 409 `insufficient_wallet`, closed table → 409
+`table_closed`. Writes audit `blackjack.table.topup`.
+
+**`POST /api/blackjack/tables/:id/bet`** — bet in the table's open
+hand. Body `{ "amount" }`. The first bet opens the hand (`BETTING`,
+dealer picked by rotation, table flips to `PLAYING`); later bets join
+it. The bet is deducted from the seat at once and held in the hand
+until XB-04 settles it. 201 for a new bet, 200 when the request replays
+an identical earlier bet (same amount, same hand — no second
+deduction); a different amount in the same hand → 409 `already_bet`.
+Response `{ "table", "hand", "bet", "replayed" }`. The dealer cannot
+bet in their own hand (409 `dealer_cannot_bet`); a bet outside
+`[minBet, maxBet]` → 409 `bet_out_of_range`; more than the seat holds
+→ 409 `insufficient_seat_chips`; no seat → 409 `not_seated`; no seat
+at the table can deal → 409 `no_eligible_dealer`; betting into a hand
+already past betting → 409 `betting_closed`. A new (non-replayed) bet
+writes audit `blackjack.table.bet` (`{ amount, handId, handNumber }`).
+
+Dealer rotation: the dealer seat moves clockwise (increasing seat
+number, wrapping) to the next *eligible* seat at the start of each
+hand. Eligible = active seat holding at least 5× `maxBet` chips. A
+player who already bet in the hand being opened cannot be its dealer
+(the dealer never bets in their own hand), so the opener is skipped
+for that hand. When nobody is eligible the hand cannot open; when the
+only eligible seat is the current dealer, they stay dealer. There is
+never more than one dealer per hand: the dealer is picked once, when
+the hand is created, and stored on the hand + the table. Chip
+conservation: wallets + seats + bets held in open hands always sum to
+the total starting wallets (10,000 per user).
+
 ## 2. WebSocket events (Socket.IO)
 
 **WS-01 implemented (2026-12-05):** the Socket.IO gateway runs on the
