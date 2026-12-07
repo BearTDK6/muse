@@ -1738,7 +1738,7 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   thể đặt lại luật khi kiểm toán chip.
 
 ### XB-05 — [Muse] Web UI bàn xì rách
-- Status: **dev-done** (2026-12-08) — Issue GitHub #70; QA issue chờ tạo.
+- Status: **dev-done** (2026-12-08) — Issue GitHub #70; QA issue #90.
 - Đã làm: lib thuần mới `apps/web/src/lib/blackjack-table.ts`
   (shape snapshot `blackjack:state`, nhãn phase/status/outcome,
   đếm ngược deadline tuyệt đối, `canBetBlackjack` /

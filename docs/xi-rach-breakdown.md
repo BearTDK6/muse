@@ -85,7 +85,7 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   seam `blackjackDeck`).
 
 ### XB-05 — Web UI bàn xì rách — Issue #70
-- Status: **dev-done** (2026-12-08), QA pending.
+- Status: **dev-done** (2026-12-08), QA #90.
 - Trang `/blackjack`: danh sách bàn mở + tạo bàn. Trang
   `/blackjack/[id]`: bàn chơi tái dùng khung `PokerTable.tsx`/`game-room`,
   bài cái (1 lá úp), bài từng người chơi, ghế cái có badge, thanh đặt
