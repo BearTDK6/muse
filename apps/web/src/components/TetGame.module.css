@@ -75,10 +75,21 @@
 /* QA TET-04 — a disabled button must not look clickable: the MC
  * panel disables most buttons most of the time, and the gold style
  * made them all look active. */
+/* QA TET-05 — opacity alone was not enough: a 45%-opacity gold
+ * gradient still reads as a bright, clickable gold button at a
+ * glance (live QA: all five gold buttons in the scoring row looked
+ * enabled after confirming a score). A disabled gold button loses
+ * the gold entirely and turns flat grey-brown, so it can never be
+ * mistaken for an active one. */
 .goldButton:disabled,
 .ghostButton:disabled {
-  opacity: 0.45;
+  opacity: 0.55;
   cursor: not-allowed;
+}
+
+.goldButton:disabled {
+  background: linear-gradient(180deg, #78716c, #57534e);
+  color: #d6d3d1;
 }
 
 .goldButton:disabled:hover {

@@ -35,6 +35,7 @@ import {
   questionStatuses,
   resolveShortcut,
   teamName,
+  zeroBetTeams,
   type HostAction,
 } from '../lib/tet/host';
 import { getQuestion } from '../lib/tet/questions';
@@ -71,6 +72,19 @@ export default function TetHostControls({
   const [collapsed, setCollapsed] = useState(false);
   const [betA, setBetA] = useState('');
   const [betB, setBetB] = useState('');
+  // QA TET-05 — bets belong to one question only (the engine clears
+  // them on every new question), so the fields must clear too: a
+  // stale value would show e.g. 280 while "Đã cược" truthfully says
+  // 0, and the MC could mistake it for a carried-over bet. Adjusted
+  // during render (the React pattern for state derived from props):
+  // an effect calling setState synchronously is a lint error here.
+  const questionKey = `${state.roundIndex}:${state.questionIndex}`;
+  const [betQuestionKey, setBetQuestionKey] = useState(questionKey);
+  if (betQuestionKey !== questionKey) {
+    setBetQuestionKey(questionKey);
+    setBetA('');
+    setBetB('');
+  }
   // Two-step confirmation for the destructive actions (kept from
   // the interim panel): `window.confirm` never surfaces in
   // automated/headless browsers and pops a native modal over the
@@ -316,6 +330,16 @@ export default function TetHostControls({
             phase !== 'gameOver' && (
             <div>
               <h3 className={styles.sectionTitle}>Trả lời từng đội</h3>
+              {/* QA TET-05 — a V5 bet belongs to one question only:
+                  warn while the question is live so the MC knows a
+                  team with no bet scores 0 even when it answers
+                  correctly, instead of finding out at scoring time. */}
+              {zeroBetTeams(state).length > 0 && (
+                <p className="mt-1 text-sm font-semibold text-amber-200">
+                  {zeroBetTeams(state).map((team) => teamName(state, team)).join(', ')}{' '}
+                  chưa đặt cược câu này — trả lời đúng cũng được 0 điểm.
+                </p>
+              )}
               <p className="mt-1 text-sm text-amber-100/90">
                 {state.answers.A !== undefined
                   ? `${state.setup.teamA}: đã trả lời. `
@@ -462,6 +486,12 @@ export default function TetHostControls({
               <p className="mt-1 text-sm text-amber-100/90">
                 Đã cược: {state.setup.teamA} {state.bets.A} · {state.setup.teamB}{' '}
                 {state.bets.B} (tối đa bằng điểm đang có).
+              </p>
+              {/* QA TET-05 — a bet belongs to one question only: say so
+                  where the MC places it, so the next question's fresh
+                  bet is expected instead of a surprise 0-point score. */}
+              <p className="mt-1 text-sm text-amber-100/90">
+                Cược chỉ tính cho câu này — sang câu sau phải đặt cược lại.
               </p>
               <div className="mt-2 flex flex-wrap items-end gap-3">
                 <div>

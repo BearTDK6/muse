@@ -312,3 +312,29 @@ export function modeLabel(state: TetGameState): string {
 export function teamName(state: TetGameState, team: TetTeamId): string {
   return team === 'A' ? state.setup.teamA : state.setup.teamB;
 }
+
+/**
+ * QA TET-05 — teams with no bet on the current V5 question while
+ * the question is live. A V5 bet belongs to one question only
+ * (the engine clears bets on `nextQuestion`), so a team that was
+ * never (re-)bet scores 0 even for a correct answer — the panel
+ * warns about that instead of letting the MC find out at scoring
+ * time. Empty outside round 5, and empty in `ready` (the bet box
+ * itself is showing there), `roundOver` and `gameOver`.
+ */
+export function zeroBetTeams(state: TetGameState): TetTeamId[] {
+  if (currentRound(state).id !== 5) return [];
+  switch (state.phase) {
+    case 'questionVisible':
+    case 'timerRunning':
+    case 'answering':
+    case 'timeUp':
+      break;
+    default:
+      return [];
+  }
+  const teams: TetTeamId[] = [];
+  if (state.bets.A === 0) teams.push('A');
+  if (state.bets.B === 0) teams.push('B');
+  return teams;
+}
