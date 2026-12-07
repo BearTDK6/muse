@@ -1736,3 +1736,27 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   toàn thắng đặc biệt có thể nợ hơn số đó — người chơi luôn được trả
   đủ, ghế cái floor ở 0 (phần thiếu coi như nhà cái bù); QA/XB-06 có
   thể đặt lại luật khi kiểm toán chip.
+
+## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
+
+Nguyen chốt 2026-12-07 ~22:22 +07: thêm gameshow "Vua Tiếng Việt – Đại
+Chiến Tết 2027" thành 1 tab của app poker hiện tại (route `/tet`, nav
+"Tết 2027"), không làm project riêng: 2 đội (3–5 người/đội), 1 MC, 5
+vòng / 30 câu, tối đa 700 điểm, offline 1 laptop nối TV, 35–45 phút.
+Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
+#79..#83).
+
+### TET-01 — [Muse] Tab mới + Welcome + Setup
+- Status: **dev-done** (2026-12-07) — Issue GitHub #79 (đã đóng);
+  QA issue #85 đang mở.
+- Đã làm: route `apps/web/src/app/tet/page.tsx` (pattern `connection()`
+  + `<Suspense>` như dashboard) + tab "Tết 2027" trong `SiteNav`;
+  component `TetGame.tsx` (Welcome đỏ–vàng → Setup tên 2 đội/MC →
+  màn sẵn sàng); theme đỏ–vàng scoped trong `TetGame.module.css`
+  (không đổi token poker ở `globals.css`); lib thuần
+  `apps/web/src/lib/tet/setup.ts` (tên mặc định "Đội Mâm Ngũ Quả" /
+  "Đội Bánh Chưng", normalize/validate/serialize/parse setup,
+  localStorage key `tet-setup-v1`, cấu hình 5 vòng); test mới
+  `apps/web/test/tet-01.test.ts` (13 test). Kiểm chứng: `npm test`
+  415/415, lint 0 errors, typecheck pass, `next build` pass (route
+  `/tet` có trong danh sách route).

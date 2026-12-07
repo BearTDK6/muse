@@ -19,6 +19,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Dashboard" },
   { href: "/tournaments", label: "Tournaments" },
   { href: "/game-room", label: "Game Room" },
+  { href: "/tet", label: "Tết 2027" },
   { href: "/leaderboard", label: "Leaderboard" },
   { href: "/admin", label: "Admin" },
   { href: "/profile", label: "Profile" },

@@ -1,0 +1,81 @@
+# Vua Tiếng Việt — Đại Chiến Tết 2027 (TET-01..TET-05)
+
+Gameshow tiếng Việt cho 2 đội (mỗi đội 3–5 người) và 1 MC, chơi offline
+trên 1 laptop nối TV/máy chiếu, 35–45 phút, 5 vòng / 30 câu, tối đa 700
+điểm. Nguyen chốt ngày 2026-12-07 ~22:22 +07: làm thành **1 tab của app
+Company Poker Club hiện tại** (route `/tet`, nav "Tết 2027"), không làm
+project riêng. Issue GitHub #79..#83.
+
+## Quy ước chốt (khác PRD gốc)
+
+- Dùng sẵn Next.js/React/TS/Tailwind của `apps/web`; không thêm
+  Framer Motion — animation bằng CSS.
+- Tab nằm trong app shell (đăng nhập như các tab khác); bản thân game
+  không cần tài khoản người chơi riêng, không backend, state lưu
+  localStorage.
+- Vòng 3 dùng gợi ý SVG nội tuyến thay ảnh binary.
+- Theme đỏ–vàng chỉ trong phạm vi tab Tết (CSS module riêng), không đổi
+  token poker ở `globals.css`.
+
+## Luật chốt
+
+- V1 Khởi động: 10 câu × 10 điểm, 10 giây/câu.
+- V2 Xáo chữ: 5 × 20 điểm, 20 giây.
+- V3 Đuổi hình bắt chữ: 5 × 20 điểm, 20 giây.
+- V4 Đấu trí ngày Xuân: 5 × 30 điểm, 20 giây.
+- V5 Chung kết: 5 × 40 điểm, 30 giây — hai đội cược bí mật tối đa bằng
+  điểm đang có (đúng cộng, sai trừ), điểm không xuống dưới 0.
+- Điểm cơ bản tối đa 650; PRD ghi tối đa 700 (tính thêm cược vòng chung kết).
+
+## Task
+
+### TET-01 — Tab mới + Welcome + Setup — Issue #79
+
+- Status: **dev-done** (2026-12-07) — xem `docs/task-breakdown.md`.
+- Route `apps/web/src/app/tet/page.tsx` (pattern `connection()` +
+  `<Suspense>` như dashboard) + tab "Tết 2027" trong `SiteNav`.
+- Component `apps/web/src/components/TetGame.tsx`: Welcome (tiêu đề,
+  nền đỏ đậm ánh vàng, nút BẮT ĐẦU + xem luật chơi) → Setup (tên 2 đội,
+  mặc định "Đội Mâm Ngũ Quả" / "Đội Bánh Chưng", tên MC không bắt buộc)
+  → màn sẵn sàng (lobby placeholder — sân khấu ở TET-04). Tab yêu cầu
+  đăng nhập như các tab khác (hiện form SignIn khi chưa có `cpc_token`).
+- Theme đỏ–vàng scoped: `TetGame.module.css` (không chạm token poker).
+- Lib thuần `apps/web/src/lib/tet/setup.ts`: tên mặc định, normalize /
+  validate / serialize / parse setup (localStorage key `tet-setup-v1`,
+  TET-02 khôi phục cùng key), cấu hình 5 vòng (`TET_ROUNDS`, 30 câu,
+  650 điểm cơ bản). Test mới `apps/web/test/tet-01.test.ts` (13 test).
+
+### TET-02 — Game engine (state machine, timer, tính điểm) — Issue #80
+
+- Status: **todo**.
+- Engine thuần `apps/web/src/lib/tet/` (không gọi API): state machine
+  theo PRD §4.3; cấu hình 5 vòng theo §4.1; timer dựa trên timestamp
+  thực; tính điểm từng vòng (giành quyền + cướp lượt V1/V3, cùng trả
+  lời V2, luân phiên/giành quyền V4, cược điểm V5); lưu tiến trình
+  localStorage, refresh khôi phục được; Reset Game hỏi xác nhận.
+
+### TET-03 — Bộ 30 câu hỏi Tết — Issue #81
+
+- Status: **todo**.
+- File dữ liệu `apps/web/src/lib/tet/questions.ts` (type `Question` theo
+  PRD §5.4); đủ 30 câu đúng số lượng/điểm/thời gian từng vòng; tỷ trọng
+  theo PRD §9; mọi câu có đáp án + giải thích; vòng 3 dùng gợi ý SVG
+  nội tuyến.
+
+### TET-04 — Sân khấu (stage UI) — Issue #82
+
+- Status: **todo**.
+- Màn hình sân khấu: tên game + vòng, bảng điểm 2 đội, thẻ câu hỏi,
+  đồng hồ đếm ngược, hiệu ứng đúng/sai, animation chuyển câu/vòng, màn
+  tổng kết vòng, màn chung kết công bố "VUA TIẾNG VIỆT 2027" (pháo giấy
+  CSS); fullscreen; tối ưu 1920x1080; không lộ đáp án trước khi MC mở;
+  âm thanh đúng/sai/chiến thắng bằng Web Audio API tổng hợp.
+
+### TET-05 — Bảng điều khiển MC (host panel) — Issue #83
+
+- Status: **todo**.
+- Panel MC thu gọn được trong tab `/tet`: chọn câu, bắt đầu/dừng/reset
+  timer, chọn đội trả lời, mở đáp án, xác nhận đúng/sai + cộng điểm,
+  chuyển quyền/cướp lượt, chuyển câu/vòng, kết thúc game; hoàn tác lần
+  cộng/trừ gần nhất; không cộng điểm 2 lần một câu; phím tắt (Space,
+  phím số); panel + sân khấu chạy cùng 1 trình duyệt.
