@@ -21,7 +21,9 @@ export interface AuthConfig {
   jwtSecret: string;
   /** Token lifetime in seconds (default 86400 = 24h). */
   jwtExpiresInSeconds: number;
-  /** Whitelisted company emails, already lower-cased. */
+  /** Whitelisted company emails, already lower-cased. An entry starting
+   *  with `@` (e.g. `@company.example`) is a domain rule: it allows any
+   *  email at that domain. */
   allowedEmails: Set<string>;
 }
 
@@ -29,7 +31,9 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-/** Parse `AUTH_ALLOWED_EMAILS` (comma-separated) into a lower-cased set. */
+/** Parse `AUTH_ALLOWED_EMAILS` (comma-separated) into a lower-cased set.
+ *  Entries starting with `@` are kept as-is: they are domain rules, see
+ *  `isWhitelisted`. */
 export function parseAllowedEmails(raw: string | undefined): Set<string> {
   if (!raw) return new Set();
   return new Set(
@@ -40,8 +44,19 @@ export function parseAllowedEmails(raw: string | undefined): Set<string> {
   );
 }
 
+/**
+ * AUTH-04 — an entry starting with `@` is a domain rule: it allows any
+ * email at that domain (`@company.example` matches `a@company.example`
+ * but not `a@notcompany.example`, because the `@` is part of the match).
+ * Plain entries still require an exact match.
+ */
 export function isWhitelisted(email: string, allowedEmails: Set<string>): boolean {
-  return allowedEmails.has(normalizeEmail(email));
+  const normalized = normalizeEmail(email);
+  if (allowedEmails.has(normalized)) return true;
+  for (const entry of allowedEmails) {
+    if (entry.startsWith('@') && normalized.endsWith(entry)) return true;
+  }
+  return false;
 }
 
 function base64urlEncode(input: Buffer | string): string {

@@ -58,7 +58,9 @@ a real `JWT_SECRET` — a missing, blank, or dev-default secret is a startup
 error, not a warning (issue #59; see `docs/deployment.md`).
 Payload: `{ "sub": "<user id>", "email": "...", "role": "PLAYER|ADMIN", "iat": ..., "exp": ... }`.
 Lifetime: `JWT_EXPIRES_IN_SECONDS` (default 86400 = 24h). The whitelist is
-`AUTH_ALLOWED_EMAILS` (comma-separated, case-insensitive).
+`AUTH_ALLOWED_EMAILS` (comma-separated, case-insensitive). An entry starting
+with `@` (e.g. `@airdata.com.vn`) is a domain rule: it allows any email at
+that domain; plain entries require an exact match.
 
 **`POST /api/auth/login`** — body `{ "email": "...", "fullName": "..." }`
 (`fullName` optional; derived from the email local part when absent).

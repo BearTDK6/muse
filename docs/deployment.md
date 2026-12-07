@@ -170,7 +170,7 @@ reverse proxy from Option A in front of both for TLS.
 | `JWT_SECRET` | yes | Long random secret (≥ 32 random characters) from your secret manager / host env. **Never commit it to the repo, never reuse the dev default.** |
 | `DATABASE_URL` | yes | Postgres connection string. Without it the server falls back to an in-memory store and all data is lost on restart. |
 | `CORS_ALLOWED_ORIGINS` | yes | Comma-separated browser origins of the real web app, e.g. `https://poker.company.example`. Unset means the dev default (`http://localhost:3000`, `http://127.0.0.1:3000`) — wrong for production. |
-| `AUTH_ALLOWED_EMAILS` | yes | Comma-separated company emails allowed to log in. Empty means nobody can log in. |
+| `AUTH_ALLOWED_EMAILS` | yes | Comma-separated company emails allowed to log in. An entry starting with `@` (e.g. `@airdata.com.vn`) allows a whole domain. Empty means nobody can log in. |
 | `NEXT_PUBLIC_API_URL` | yes* | Browser origin of the API, e.g. `https://api.poker.company.example` — or empty (`''`) for the same-origin proxy setup. *Build-time for the web client: set it before `next build` / `docker compose build web`; changing it at runtime alone does nothing. |
 | `PORT` | no | Default `3001`. Only the proxy talks to this port. |
 | `JWT_EXPIRES_IN_SECONDS` | no | Default `86400` (24h). |
@@ -221,7 +221,7 @@ just the config files):
       (migrations applied via `prisma migrate deploy`); backups and
       encryption at rest are the host's job — confirm both with the host.
 - [ ] **Login whitelist**: `AUTH_ALLOWED_EMAILS` lists the company emails
-      only; a non-whitelisted email gets `403 not_whitelisted`.
+      only (or a `@domain` entry for a whole domain); a non-whitelisted email gets `403 not_whitelisted`.
 - [ ] **Secrets audit**: no secret in the repo, the image, or the compose
       file — `docker-compose.yml` ships a clearly-marked **local-dev-only**
       `JWT_SECRET` placeholder for `docker compose up`; production must
@@ -229,8 +229,8 @@ just the config files):
 
 ## Troubleshooting
 
-- **Login returns `403 not_whitelisted`** — the email is not in
-  `AUTH_ALLOWED_EMAILS`. Add it and restart the API.
+- **Login returns `403 not_whitelisted`** — the email (or its domain) is not in
+  `AUTH_ALLOWED_EMAILS`. Add the email or a `@domain` entry and restart the API.
 - **Login works but tournaments never load / API calls fail in the
   browser** — the web bundle was built with the wrong
   `NEXT_PUBLIC_API_URL`. Rebuild the web image
