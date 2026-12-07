@@ -719,6 +719,14 @@ Client → server:
 | `blackjack:action` | `{ tableId, action: "hit" \| "stand", idempotencyKey? }` | ack `{ ok: true, tableId, handNumber, action, drawnCard, hand }` (private view) + `blackjack:action_updated` to the room + a fresh private `blackjack:state` to every socket |
 | `blackjack:reconnect` | `{ tableId }` | ack `{ ok: true, tableId, reconnected, graceRemainingMs }` + `blackjack:state` snapshot to that socket only |
 
+A REST bet also pushes a fresh private `blackjack:state` to every
+socket in the room at once (XB-05) — the open hand (dealer, bets so
+far, `bettingDeadlineMs`) is visible immediately, not only when the
+betting timer fires the deal. The snapshot prefers the store's open
+hand over a settled live hand, so a new bet after a settle replaces
+the results view with the BETTING view; a settled hand with no open
+hand still shows, so the results banner survives a reload.
+
 Only seated players (or admins) may join, deal or act; a non-seated
 player gets `not_seated`, an unknown table `blackjack_table_not_found`.
 `blackjack:deal` is any seated player (or an admin) — the dealer is a

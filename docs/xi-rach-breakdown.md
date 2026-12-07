@@ -85,12 +85,26 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   seam `blackjackDeck`).
 
 ### XB-05 — Web UI bàn xì rách — Issue #70
-- Status: todo.
+- Status: **dev-done** (2026-12-08), QA pending.
 - Trang `/blackjack`: danh sách bàn mở + tạo bàn. Trang
   `/blackjack/[id]`: bàn chơi tái dùng khung `PokerTable.tsx`/`game-room`,
   bài cái (1 lá úp), bài từng người chơi, ghế cái có badge, thanh đặt
   cược (slider min–max), nút Rút / Dằn, đồng hồ lượt 20s. Dùng chung
   `lib/session.ts` + WS client hiện có; UI tiếng Anh như poker.
+- Đã làm: lib `apps/web/src/lib/blackjack-table.ts` (15 test
+  `apps/web/test/xb-05.test.ts`); component `BlackjackTable.tsx` +
+  `BlackjackLobby.tsx`; route `/blackjack`, `/blackjack/[id]`; mục
+  "Blackjack" trong `SiteNav`. Sửa trong lúc dev: gateway push
+  `blackjack:state` ngay sau REST bet + snapshot ưu tiên open hand
+  sau settle (2 test mới `blackjack-04.test.ts`); cho cược lại ở
+  SETTLED và chỉ Deal khi BETTING (hết kẹt bàn sau settle); form
+  buy-in khi vào bàn chưa ngồi; tách busy state Bet/Top up/Join/
+  Leave; feed ghi cược của người khác (`newBettors`).
+- Kiểm chứng: `npm test` 628/628, lint 0 errors, typecheck pass,
+  `next build` pass. Live bằng trình duyệt thật 4 ván (nguyen +
+  alice + bob): cược/deal/Hit/Stand/kết quả đều chạy, bài cái 1
+  ngửa + 1 úp, bài người khác chỉ lộ sau khi lật, chip bảo toàn.
+  Dữ liệu test đã dọn (ví về 10.000, 0 bàn, 0 ván).
 
 ### XB-06 — Chip + lịch sử ván xì rách — Issue #71
 - Status: todo.

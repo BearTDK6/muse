@@ -542,6 +542,84 @@ test('XB-04: betting timer auto-deals when nobody deals manually', async (t) => 
   assert.equal(started.hand.players.every((p) => p.cardCount === 2), true);
 });
 
+test('XB-05: a REST bet pushes the BETTING snapshot to the room at once', async (t) => {
+  const { server, base } = await startTestServer();
+  t.after(() => server.close());
+  const { alice, bob, tableId } = await setupTable(base);
+  const aliceSocket = connect(base, alice.token);
+  const bobSocket = connect(base, bob.token);
+  t.after(() => {
+    aliceSocket.disconnect();
+    bobSocket.disconnect();
+  });
+  await emitAck(aliceSocket, 'blackjack:join_table', { tableId });
+  await emitAck(bobSocket, 'blackjack:join_table', { tableId });
+
+  // The room must hear about the open hand the moment the bet lands —
+  // dealer, bets so far and the betting deadline — not only when the
+  // 20s timer fires the deal (found live in XB-05: the table UI sat
+  // on "No hand yet" with no countdown and no Deal button until then).
+  const beforeBet = Date.now();
+  const statePromise = waitFor<StateView>(aliceSocket, 'blackjack:state', 5000);
+  const opened = await betOk(base, bob.token, tableId, 100);
+  assert.equal(opened.hand.dealerUserId, alice.user.id);
+  const pushed = await statePromise;
+  assert.equal(pushed.hand?.phase, 'BETTING');
+  assert.equal(pushed.hand?.dealerUserId, alice.user.id);
+  assert.ok(pushed.hand?.bettingDeadlineMs !== null && pushed.hand.bettingDeadlineMs > beforeBet);
+  assert.deepEqual(
+    pushed.hand?.players.map((p) => ({ userId: p.userId, bet: p.bet })),
+    [{ userId: bob.user.id, bet: 100 }],
+  );
+});
+
+test('XB-05: after a settle, a new bet pushes the BETTING hand — not the stale settled one', async (t) => {
+  const { server, base } = await startTestServer({
+    blackjackBettingTimeoutMs: 300,
+    blackjackTurnTimeoutMs: 300,
+    blackjackDeck: reconnectDeck,
+  });
+  t.after(() => server.close());
+  const { bob, carol, tableId } = await setupTable(base);
+  const bobSocket = connect(base, bob.token);
+  const carolSocket = connect(base, carol.token);
+  t.after(() => {
+    bobSocket.disconnect();
+    carolSocket.disconnect();
+  });
+  await emitAck(bobSocket, 'blackjack:join_table', { tableId });
+  await emitAck(carolSocket, 'blackjack:join_table', { tableId });
+
+  // Hand 1: both bet, the 300ms timers auto-deal, auto-stand and settle.
+  const startedPromise = waitFor<{ hand: HandView }>(bobSocket, 'blackjack:hand_started', 5000);
+  await betOk(base, bob.token, tableId, 200);
+  await betOk(base, carol.token, tableId, 200);
+  assert.equal((await startedPromise).hand.phase, 'PLAYING');
+  const completedPromise = waitFor<{ hand: HandView }>(bobSocket, 'blackjack:hand_completed', 5000);
+  const completed = await completedPromise;
+  assert.equal(completed.hand.phase, 'SETTLED');
+  assert.equal(completed.hand.results?.length, 2);
+
+  // Hand 2 opens on a new bet: the room must see the BETTING view
+  // (hand 2, dealer, deadline) at once. Before the fix the snapshot
+  // kept returning the settled hand 1 — no countdown, no Deal button,
+  // header stuck on the old hand (found live in XB-05).
+  const beforeBet = Date.now();
+  const statePromise = waitFor<StateView>(bobSocket, 'blackjack:state', 5000);
+  await betOk(base, bob.token, tableId, 100);
+  const pushed = await statePromise;
+  assert.equal(pushed.hand?.phase, 'BETTING');
+  assert.equal(pushed.hand?.handNumber, 2);
+  // Dealer rotates clockwise from hand 1's dealer (alice, seat 1):
+  // bob opened hand 2 so he is skipped, carol (seat 3) deals.
+  assert.equal(pushed.hand?.dealerUserId, carol.user.id);
+  assert.ok(pushed.hand?.bettingDeadlineMs !== null && pushed.hand.bettingDeadlineMs > beforeBet);
+  assert.deepEqual(
+    pushed.hand?.players.map((p) => ({ userId: p.userId, bet: p.bet })),
+    [{ userId: bob.user.id, bet: 100 }],
+  );
+});
+
 test('XB-04: turn timer auto-stands an idle player', async (t) => {
   const { server, base } = await startTestServer({ blackjackDeck, blackjackTurnTimeoutMs: 300 });
   t.after(() => server.close());

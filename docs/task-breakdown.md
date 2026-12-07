@@ -1737,6 +1737,55 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   đủ, ghế cái floor ở 0 (phần thiếu coi như nhà cái bù); QA/XB-06 có
   thể đặt lại luật khi kiểm toán chip.
 
+### XB-05 — [Muse] Web UI bàn xì rách
+- Status: **dev-done** (2026-12-08) — Issue GitHub #70; QA issue chờ tạo.
+- Đã làm: lib thuần mới `apps/web/src/lib/blackjack-table.ts`
+  (shape snapshot `blackjack:state`, nhãn phase/status/outcome,
+  đếm ngược deadline tuyệt đối, `canBetBlackjack` /
+  `canDealBlackjack` / `clampBlackjackBet`, số lá úp
+  `hiddenCardCount` / `hiddenDealerCardCount`, `newBettors` cho
+  feed); component `BlackjackTable.tsx` (ghế quanh felt tái dùng
+  khung `PokerTable.tsx`, bài cái 1 lá ngửa + 1 lá úp, bài từng
+  người — chỉ bài mình trước khi lật, badge DEALER, slider cược
+  min–max, nút Rút / Dằn, đồng hồ cược 20s + lượt 20s, nút Deal,
+  join/leave/topup qua REST, banner kết quả, feed) +
+  `BlackjackLobby.tsx` (danh sách bàn mở + tạo bàn + buy-in) +
+  route `/blackjack` + `/blackjack/[id]` + mục "Blackjack" trong
+  `SiteNav`. Test mới `apps/web/test/xb-05.test.ts` (15 test) +
+  2 test gateway mới trong `blackjack-04.test.ts`.
+- Sửa trong lúc dev (đều kiểm chứng live + có test regression):
+  (1) gateway không đẩy state sau REST bet nên UI mù trong lúc
+  BETTING — `onBlackjackBetPlaced` giờ arm timer + push
+  `blackjack:state` cho cả bàn; (2) sau settle, snapshot vẫn trả
+  ván đã kết thúc, che ván cược mới — `blackjackSnapshot` giờ ưu
+  tiên open hand (BETTING view) khi có, ván settled chỉ hiện khi
+  chưa ai cược ván mới; (3) bàn kẹt sau settle: panel bảo "place a
+  bet" nhưng không có form cược, Deal báo `no_open_hand` —
+  `canBetBlackjack` cho cược lại ở SETTLED, `canDealBlackjack`
+  chỉ cho Deal khi BETTING; (4) vào trang bàn khi chưa ngồi thì chỉ
+  có màn hình lỗi Retry — giờ load bàn qua REST để hiện form buy-in;
+  (5) một `restBusy` chung làm nút Top up hiện "Topping up…" khi
+  đang đặt cược — tách busy state riêng từng nút; (6) feed không ghi
+  cược của người khác — `newBettors` thông báo từ state push.
+- Kiểm chứng dev: `npm test` 628/628; lint 0 errors (2 warning
+  `<img>` đã biết); typecheck pass; `next build` pass (route
+  `/blackjack`, `/blackjack/[id]`).
+- Kiểm chứng live bằng trình duyệt thật (bàn "XB-05 Live", nguyen +
+  alice + bob, 4 ván): ván 1 cược 100, cái Alice xì dách 20 thắng
+  (nguyen 16 auto-stand do hết giờ); ván 2 bob cược 200, cái xì
+  dách 21 thắng ngay, bài bob chỉ hiện lá úp trước khi lật; ván 3
+  nguyen Hit A♣ lên 20, cái quắc 25, thắng +100; ván 4 hòa 18–18
+  Push hoàn cược; chip bảo toàn (nguyen 5.000, alice 5.200, bob
+  4.800 trước khi dọn). Bài cái luôn 1 ngửa + 1 úp, tổng chỉ tính
+  lá ngửa; bài người khác chỉ lộ sau khi lật (đúng thiết kế XB-04).
+  Dữ liệu test đã dọn (3 người rời bàn, ví về 10.000, 0 bàn, 0 ván).
+- Lưu ý cho QA: đồng hồ lượt 20s chạy theo giờ máy chủ — qua tunnel
+  chậm, trình duyệt có thể thấy chỉ còn ~5s khi ván vừa chia (ván 1);
+  khi mạng nhanh thì còn ~19s (ván 3–4); countdown hiển thị làm
+  tròn lên (`Math.ceil`) nên có thể hiện 21s lúc mới chia; feed
+  activity chỉ lưu trong bộ nhớ trang — tải lại là mất (lịch sử ván
+  là XB-06).
+
 ## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
 
 Nguyen chốt 2026-12-07 ~22:22 +07: thêm gameshow "Vua Tiếng Việt – Đại

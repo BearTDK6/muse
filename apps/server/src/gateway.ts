@@ -365,6 +365,10 @@ export interface GatewayDeps {
  * the gateway assigns `onBlackjackBetPlaced` when it starts; the bet
  * route calls it (fire-and-forget) after a successful non-replayed
  * bet. The call is a no-op when the gateway has no blackjack store.
+ * XB-05 — besides arming the betting timer, the hook pushes the fresh
+ * BETTING snapshot to the room, so seated clients see the open hand
+ * (dealer, bets so far, betting deadline) at once instead of only
+ * when the timer fires the deal 20s later.
  */
 export interface BlackjackGatewayEvents {
   onBlackjackBetPlaced?: (tableId: string) => void;
@@ -570,7 +574,15 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   ): Promise<ReturnType<typeof buildBlackjackSnapshot>> {
     const publicTable = toPublicBlackjackTable(table);
     const live = blackjackGameStates.getHand(table.id);
-    if (live) return buildBlackjackSnapshot(publicTable, live, viewerUserId);
+    // XB-05 — a settled live hand must not shadow the next hand: once
+    // a new bet opens a hand, the store's open hand (BETTING view) is
+    // what the room must see — dealer, bets so far, betting deadline —
+    // or the table looks settled until the auto-deal 20s later (found
+    // live in XB-05: no countdown, no Deal button, header stuck on the
+    // old hand even though the state push fired). A settled hand with
+    // no open hand still shows, so the results banner survives a
+    // reload; a live non-settled hand always wins.
+    if (live && live.phase !== 'SETTLED') return buildBlackjackSnapshot(publicTable, live, viewerUserId);
     if (blackjack) {
       const open = await blackjack.openHand(table.id).catch(() => null);
       if (open) {
@@ -590,6 +602,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         };
       }
     }
+    if (live) return buildBlackjackSnapshot(publicTable, live, viewerUserId);
     return buildBlackjackSnapshot(publicTable, null, viewerUserId);
   }
 
@@ -901,9 +914,15 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   // The REST bet route arms the betting timer through this hook (see
   // `BlackjackGatewayEvents`): a hand opens on a REST bet, and the
   // timer must start even when nobody has joined the WS room yet.
+  // XB-05 — the hook also pushes the fresh BETTING snapshot to the
+  // room, so the table UI can show the dealer, the bets and the
+  // betting countdown the moment a bet lands (found live in XB-05:
+  // without the push, clients heard nothing until the auto-deal).
   if (deps.blackjackEvents) {
     deps.blackjackEvents.onBlackjackBetPlaced = (tableId: string) => {
-      void armBlackjackBettingTimer(tableId);
+      void armBlackjackBettingTimer(tableId).then(() => {
+        void emitBlackjackStateToRoom(tableId);
+      });
     };
   }
 
