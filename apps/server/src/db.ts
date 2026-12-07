@@ -3,8 +3,13 @@ import type { Prisma } from '@prisma/client';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
 import type {
   BlackjackBetResult,
+  BlackjackDealInput,
+  BlackjackDealResult,
   BlackjackJoinResult,
   BlackjackLeaveResult,
+  BlackjackOpenHand,
+  BlackjackSettleInput,
+  BlackjackSettleResult,
   BlackjackTableRecord,
   BlackjackTableStatus,
   BlackjackTopUpResult,
@@ -939,6 +944,184 @@ export class PrismaBlackjackTableStore implements BlackjackTableStore {
       throw err;
     }
   }
+
+  async openHand(tableId: string): Promise<BlackjackOpenHand | null> {
+    const table = await this.db.blackjackTable.findUnique({
+      where: { id: tableId },
+      include: { seats: { orderBy: { seatNumber: 'asc' } } },
+    });
+    if (!table || !table.currentHandId) return null;
+    const hand = await this.db.blackjackHand.findUnique({
+      where: { id: table.currentHandId },
+    });
+    if (!hand || hand.status !== 'BETTING') return null;
+    const players = await this.db.blackjackHandPlayer.findMany({
+      where: { handId: hand.id },
+      orderBy: { userId: 'asc' },
+    });
+    const seats = table.seats.map(toBlackjackSeatRecord);
+    return {
+      hand: toBlackjackHandSummary(hand),
+      bets: players.map((player) => ({
+        handId: hand.id,
+        handNumber: hand.handNumber,
+        dealerUserId: hand.dealerUserId,
+        userId: player.userId,
+        bet: Number(player.bet),
+        seatChipBalance:
+          seats.find((seat) => seat.userId === player.userId)?.chipBalance ?? 0,
+      })),
+    };
+  }
+
+  async deal(
+    tableId: string,
+    handId: string,
+    input: BlackjackDealInput,
+  ): Promise<BlackjackDealResult> {
+    return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const hand = await tx.blackjackHand.findUnique({ where: { id: handId } });
+      if (!hand || hand.tableId !== tableId) return { ok: false, reason: 'hand_not_found' } as const;
+      if (hand.status !== 'BETTING') return { ok: false, reason: 'hand_not_betting' } as const;
+      const lastAction = await tx.blackjackAction.findFirst({
+        where: { handId },
+        orderBy: { sequence: 'desc' },
+        select: { sequence: true },
+      });
+      const sequence = lastAction?.sequence ?? 0;
+      await tx.blackjackHand.update({
+        where: { id: handId },
+        data: { dealerCards: cardsToJson(input.dealerCards), status: 'PLAYING' },
+      });
+      for (const player of input.players) {
+        await tx.blackjackHandPlayer.update({
+          where: { handId_userId: { handId, userId: player.userId } },
+          data: { cards: cardsToJson(player.cards), status: player.status },
+        });
+      }
+      await tx.blackjackAction.create({
+        data: {
+          handId,
+          userId: hand.dealerUserId,
+          actionType: 'DEAL',
+          amount: BigInt(0),
+          sequence: sequence + 1,
+        },
+      });
+      return { ok: true, hand: toBlackjackHandSummary({ ...hand, status: 'PLAYING' }) } as const;
+    });
+  }
+
+  async recordAction(
+    tableId: string,
+    handId: string,
+    userId: string,
+    actionType: 'HIT' | 'STAND',
+    amount = 0,
+  ): Promise<boolean> {
+    try {
+      await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+        const hand = await tx.blackjackHand.findUnique({ where: { id: handId } });
+        if (!hand || hand.tableId !== tableId) throw new Error('hand_not_found');
+        const lastAction = await tx.blackjackAction.findFirst({
+          where: { handId },
+          orderBy: { sequence: 'desc' },
+          select: { sequence: true },
+        });
+        await tx.blackjackAction.create({
+          data: {
+            handId,
+            userId,
+            actionType,
+            amount: BigInt(amount),
+            sequence: (lastAction?.sequence ?? 0) + 1,
+          },
+        });
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async settle(
+    tableId: string,
+    handId: string,
+    input: BlackjackSettleInput,
+  ): Promise<BlackjackSettleResult> {
+    return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const table = await tx.blackjackTable.findUnique({
+        where: { id: tableId },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+      if (!table) return { ok: false, reason: 'hand_not_found' } as const;
+      const hand = await tx.blackjackHand.findUnique({ where: { id: handId } });
+      if (!hand || hand.tableId !== tableId) {
+        return { ok: false, reason: 'hand_not_found' } as const;
+      }
+      // Idempotent (XB-06): a second settle moves no chips.
+      if (hand.status === 'SETTLED') {
+        return { ok: true, table: toBlackjackTableRecord(table), alreadySettled: true } as const;
+      }
+      if (hand.status !== 'PLAYING' && hand.status !== 'DEALER_PLAY') {
+        return { ok: false, reason: 'hand_not_playing' } as const;
+      }
+      const lastAction = await tx.blackjackAction.findFirst({
+        where: { handId },
+        orderBy: { sequence: 'desc' },
+        select: { sequence: true },
+      });
+      let sequence = lastAction?.sequence ?? 0;
+      const seats = table.seats.map(toBlackjackSeatRecord);
+      for (const result of input.players) {
+        await tx.blackjackHandPlayer.update({
+          where: { handId_userId: { handId, userId: result.userId } },
+          data: {
+            cards: cardsToJson(result.cards),
+            status: 'DONE',
+            result: result.outcome,
+            payout: BigInt(result.payout),
+          },
+        });
+        const seat = seats.find((entry) => entry.userId === result.userId);
+        if (seat) {
+          await tx.blackjackSeat.update({
+            where: { id: seat.id },
+            data: { chipBalance: BigInt(seat.chipBalance + result.payout) },
+          });
+        }
+        sequence += 1;
+        await tx.blackjackAction.create({
+          data: {
+            handId,
+            userId: result.userId,
+            actionType: 'SETTLE',
+            amount: BigInt(result.payout),
+            sequence,
+          },
+        });
+      }
+      const dealerSeat = seats.find((entry) => entry.userId === hand.dealerUserId);
+      if (dealerSeat) {
+        // Dealer floor (see the `settle` doc on the store interface):
+        // players are always paid in full; the dealer seat stops at 0.
+        await tx.blackjackSeat.update({
+          where: { id: dealerSeat.id },
+          data: { chipBalance: BigInt(Math.max(0, dealerSeat.chipBalance + input.dealerNet)) },
+        });
+      }
+      await tx.blackjackHand.update({
+        where: { id: handId },
+        data: { dealerCards: cardsToJson(input.dealerCards), status: 'SETTLED', completedAt: new Date() },
+      });
+      const updated = await tx.blackjackTable.update({
+        where: { id: tableId },
+        data: { status: 'OPEN' },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+      return { ok: true, table: toBlackjackTableRecord(updated), alreadySettled: false } as const;
+    });
+  }
 }
 
 type BlackjackTableRow = {
@@ -1026,6 +1209,11 @@ function isUniqueViolation(err: unknown): boolean {
     'code' in err &&
     (err as { code: unknown }).code === 'P2002'
   );
+}
+
+/** Cards as a Prisma Json value (`Card[]` is not assignable to `InputJsonValue` directly). */
+function cardsToJson(cards: readonly { rank: number; suit: string }[]): Prisma.InputJsonValue {
+  return cards.map((card) => ({ rank: card.rank, suit: card.suit }));
 }
 
 /**

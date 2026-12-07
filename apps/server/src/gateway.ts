@@ -17,6 +17,7 @@ import {
   startNextHand,
   TURN_TIMEOUT_MS,
   type BettingActionType,
+  type Card,
   type HandState,
   type TableSnapshot,
   type TurnTimer,
@@ -24,6 +25,28 @@ import {
 import { Server as SocketServer, type Socket } from 'socket.io';
 import { bearerToken, verifyJwt, type AuthConfig, type JwtPayload } from './auth.ts';
 import type { AuditLogStore } from './audit.ts';
+import {
+  applyBlackjackAction,
+  BLACKJACK_BETTING_TIMEOUT_MS,
+  BLACKJACK_TURN_TIMEOUT_MS,
+  bettingBlackjackHandView,
+  buildBlackjackSnapshot,
+  createLiveHand,
+  currentPlayer,
+  dealerNet,
+  InMemoryBlackjackGameStore,
+  privateBlackjackHandView,
+  publicBlackjackHandView,
+  runDealerPlayAndSettle,
+  type BlackjackGameStateStore,
+  type BlackjackLiveHand,
+  type BlackjackPlayerAction,
+} from './blackjack-game.ts';
+import {
+  toPublicBlackjackTable,
+  type BlackjackTableRecord,
+  type BlackjackTableStore,
+} from './blackjack.ts';
 import { createSocketCorsChecker, DEFAULT_ALLOWED_ORIGINS } from './cors.ts';
 import {
   CHAT_MESSAGE_MAX_LENGTH,
@@ -246,6 +269,39 @@ import { deriveFullName, type UserStore } from './users.ts';
  *   next hand fresh from its current seats (keeping the hand-number
  *   sequence) instead of advancing the old hand; `game:start_hand`
  *   on a dissolved table is rejected with `table_closed`.
+ *
+ * XB-04 — WebSocket gameplay for free-play xì rách tables (see
+ * `blackjack-game.ts` for the live hand machine):
+ * - Rooms are separate from poker: `blackjack-table:<id>`, events
+ *   `blackjack:*`. A REST bet (XB-03) opens the hand in BETTING; the
+ *   gateway deals it — on `blackjack:deal` (any seated player, or an
+ *   admin) or when the 20s betting timer fires (armed by the REST bet
+ *   route through `blackjackEvents.onBlackjackBetPlaced`, and lazily
+ *   on join for a hand opened before this server started).
+ * - `blackjack:action` (`{ tableId, action: 'hit' | 'stand',
+ *   idempotencyKey? }`) applies one hit/stand through the engine:
+ *   the actor's ack carries their private view (so they see the card
+ *   they drew at once), the room hears `blackjack:action_updated`
+ *   with the public view, and every socket also gets a fresh
+ *   `blackjack:state` (its own cards only). A replayed idempotency
+ *   key answers the stored ack with `duplicate: true` and applies
+ *   nothing. When the last player stands/busts, the dealer plays
+ *   automatically (draws < 16, stands >= 16) and the hand settles:
+ *   the room hears `blackjack:hand_completed` with the revealed
+ *   cards, results and payouts, and the seats move (persisted via
+ *   the blackjack store; a persist failure is logged, the game is
+ *   not blocked).
+ * - Timers: betting 20s (auto-deal), each hit/stand turn 20s
+ *   (auto-stand, broadcast with `timeout: true`). While the player
+ *   to act is disconnected and still inside the 60s grace, the turn
+ *   timer waits for grace to end; a player who reconnects after
+ *   their deadline slipped gets a fresh full turn.
+ * - `blackjack:reconnect` resumes like `game:reconnect` (fresh
+ *   private snapshot, `blackjack:player_reconnected` to the room);
+ *   a disconnect is recorded the same way (`reconnect.ts`) and the
+ *   room hears `blackjack:player_disconnected`. The dealer hole card
+ *   stays hidden until dealer play; other players' cards stay hidden
+ *   until settle — the public view only ever shows counts + status.
  */
 
 export interface GatewayDeps {
@@ -284,6 +340,34 @@ export interface GatewayDeps {
    * is allowed through — see `cors.ts`.
    */
   corsAllowedOrigins?: string[];
+  /** XB-04 — blackjack table store; the `blackjack:*` events answer `blackjack_unavailable` when omitted. */
+  blackjack?: BlackjackTableStore;
+  /** XB-04 — live blackjack hands; defaults to a fresh in-memory store. */
+  blackjackGameStates?: BlackjackGameStateStore;
+  /** XB-04 — betting window (ms). Defaults to `BLACKJACK_BETTING_TIMEOUT_MS` (20s). */
+  blackjackBettingTimeoutMs?: number;
+  /** XB-04 — hit/stand turn length (ms). Defaults to `BLACKJACK_TURN_TIMEOUT_MS` (20s). */
+  blackjackTurnTimeoutMs?: number;
+  /** XB-04 — shoe factory (tests only): a fixed deck for deterministic hands. */
+  blackjackDeck?: () => Card[];
+  /**
+   * XB-04 — hooks the gateway fills in for the REST layer (created by
+   * `server.ts` and passed here): the bet route calls
+   * `onBlackjackBetPlaced` after a successful bet so the betting
+   * timer arms even when nobody has joined the table's WS room yet.
+   */
+  blackjackEvents?: BlackjackGatewayEvents;
+}
+
+/**
+ * XB-04 — the gateway's side of the REST ↔ WS seam for blackjack.
+ * `server.ts` creates the object, passes it to `createGateway`, and
+ * the gateway assigns `onBlackjackBetPlaced` when it starts; the bet
+ * route calls it (fire-and-forget) after a successful non-replayed
+ * bet. The call is a no-op when the gateway has no blackjack store.
+ */
+export interface BlackjackGatewayEvents {
+  onBlackjackBetPlaced?: (tableId: string) => void;
 }
 
 export interface GatewaySocketData {
@@ -302,6 +386,11 @@ export function tournamentRoomId(tournamentId: string): string {
 
 export function tableRoomId(tableId: string): string {
   return `table:${tableId}`;
+}
+
+/** XB-04 — the Socket.IO room for one free-play blackjack table. */
+export function blackjackTableRoomId(tableId: string): string {
+  return `blackjack-table:${tableId}`;
 }
 
 function isAck(value: unknown): value is Ack {
@@ -392,6 +481,24 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
   /** Tables each connected socket is seated at (socket id → table ids). */
   const seatedBySocket = new Map<string, Set<string>>();
 
+  // XB-04 — live blackjack state (see `blackjack-game.ts`).
+  const blackjack = deps.blackjack;
+  const blackjackGameStates =
+    deps.blackjackGameStates ?? new InMemoryBlackjackGameStore();
+  const blackjackBettingTimeoutMs =
+    deps.blackjackBettingTimeoutMs ?? BLACKJACK_BETTING_TIMEOUT_MS;
+  const blackjackTurnTimeoutMs = deps.blackjackTurnTimeoutMs ?? BLACKJACK_TURN_TIMEOUT_MS;
+  /** Blackjack tables each connected socket is seated at (socket id → table ids). */
+  const blackjackSeatedBySocket = new Map<string, Set<string>>();
+  /** Betting deadlines, by table id (armed when a hand opens). */
+  const blackjackBettingDeadlines = new Map<string, { handId: string; deadlineMs: number }>();
+  const blackjackBettingTimers = new Map<string, NodeJS.Timeout>();
+  /** One armed turn timer per blackjack table (player + deadline + timeout). */
+  const blackjackTurnTimers = new Map<
+    string,
+    { playerId: string; handNumber: number; deadlineMs: number; timeout: NodeJS.Timeout }
+  >();
+
   /** LB-01 — tournaments with a completion already running (re-run guard). */
   const finalizingTournaments = new Set<string>();
 
@@ -452,6 +559,352 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       payouts: hand.payouts,
       serverTime: new Date().toISOString(),
     });
+  }
+
+  // ---------------------------------------------------------- XB-04 helpers
+
+  /** The `blackjack:state` snapshot for one viewer at one table. */
+  async function blackjackSnapshot(
+    table: BlackjackTableRecord,
+    viewerUserId: string,
+  ): Promise<ReturnType<typeof buildBlackjackSnapshot>> {
+    const publicTable = toPublicBlackjackTable(table);
+    const live = blackjackGameStates.getHand(table.id);
+    if (live) return buildBlackjackSnapshot(publicTable, live, viewerUserId);
+    if (blackjack) {
+      const open = await blackjack.openHand(table.id).catch(() => null);
+      if (open) {
+        const deadline = blackjackBettingDeadlines.get(table.id);
+        return {
+          table: publicTable,
+          hand: bettingBlackjackHandView({
+            tableId: table.id,
+            handId: open.hand.id,
+            handNumber: open.hand.handNumber,
+            dealerUserId: open.hand.dealerUserId,
+            bets: open.bets.map((bet) => ({ userId: bet.userId, bet: bet.bet })),
+            bettingDeadlineMs:
+              deadline && deadline.handId === open.hand.id ? deadline.deadlineMs : null,
+          }),
+          serverTime: new Date().toISOString(),
+        };
+      }
+    }
+    return buildBlackjackSnapshot(publicTable, null, viewerUserId);
+  }
+
+  /** Send a fresh private `blackjack:state` to every socket in the table's room. */
+  async function emitBlackjackStateToRoom(tableId: string): Promise<void> {
+    if (!blackjack) return;
+    const table = await blackjack.findById(tableId).catch(() => null);
+    if (!table) return;
+    const roomSockets = await io.in(blackjackTableRoomId(tableId)).fetchSockets();
+    for (const roomSocket of roomSockets) {
+      const viewerId = (roomSocket.data as GatewaySocketData).userId;
+      if (!viewerId) continue;
+      io.to(roomSocket.id).emit(
+        'blackjack:state',
+        await blackjackSnapshot(table, viewerId),
+      );
+    }
+  }
+
+  /** Broadcast a public-view event to the whole blackjack table room. */
+  function broadcastBlackjackPublic(
+    tableId: string,
+    event: string,
+    hand: BlackjackLiveHand,
+    extra: Record<string, unknown> = {},
+  ): void {
+    io.to(blackjackTableRoomId(tableId)).emit(event, {
+      tableId,
+      handNumber: hand.handNumber,
+      hand: publicBlackjackHandView(hand),
+      serverTime: new Date().toISOString(),
+      ...extra,
+    });
+  }
+
+  function clearBlackjackBettingTimer(tableId: string): void {
+    const timeout = blackjackBettingTimers.get(tableId);
+    if (timeout) {
+      clearTimeout(timeout);
+      blackjackBettingTimers.delete(tableId);
+    }
+    blackjackBettingDeadlines.delete(tableId);
+  }
+
+  function clearBlackjackTurnTimer(tableId: string): void {
+    const armed = blackjackTurnTimers.get(tableId);
+    if (armed) {
+      clearTimeout(armed.timeout);
+      blackjackTurnTimers.delete(tableId);
+    }
+  }
+
+  /**
+   * Arm (or keep) the betting timer for the table's open hand. A
+   * no-op when there is no BETTING hand, or when the timer for this
+   * hand is already armed — the deadline never moves once set.
+   */
+  async function armBlackjackBettingTimer(tableId: string): Promise<void> {
+    if (!blackjack) return;
+    const open = await blackjack.openHand(tableId).catch(() => null);
+    if (!open) return;
+    const existing = blackjackBettingDeadlines.get(tableId);
+    if (existing && existing.handId === open.hand.id) return;
+    clearBlackjackBettingTimer(tableId);
+    const deadlineMs = Date.now() + blackjackBettingTimeoutMs;
+    blackjackBettingDeadlines.set(tableId, { handId: open.hand.id, deadlineMs });
+    const timeout = setTimeout(() => {
+      void onBlackjackBettingTimeout(tableId, open.hand.id);
+    }, blackjackBettingTimeoutMs);
+    timeout.unref?.();
+    blackjackBettingTimers.set(tableId, timeout);
+  }
+
+  /**
+   * Betting window expired: deal the still-open hand. Runs inside
+   * the table lock; a failed deal leaves the hand in BETTING (and
+   * drops the deadline, so a later join re-arms the timer and a
+   * player can still deal manually).
+   */
+  async function onBlackjackBettingTimeout(tableId: string, handId: string): Promise<void> {
+    blackjackBettingTimers.delete(tableId);
+    await runAtTable(tableId, async () => {
+      const deadline = blackjackBettingDeadlines.get(tableId);
+      if (!deadline || deadline.handId !== handId) return;
+      const open = await blackjack?.openHand(tableId).catch(() => null);
+      if (!open || open.hand.id !== handId) {
+        blackjackBettingDeadlines.delete(tableId);
+        return;
+      }
+      const result = await dealBlackjackHand(tableId);
+      if (!result.ok) {
+        blackjackBettingDeadlines.delete(tableId);
+        console.error(
+          `[xb-04] betting timeout deal failed at table ${tableId}: ${result.error}`,
+        );
+      }
+    });
+  }
+
+  /**
+   * Arm (or re-arm) the turn timer for the live hand's current
+   * player. Grace-aware like the poker timer: while the player to
+   * act is disconnected and still inside grace, the timer waits for
+   * grace to end instead of firing at the turn deadline.
+   */
+  function armBlackjackTurnTimer(tableId: string, hand: BlackjackLiveHand): void {
+    clearBlackjackTurnTimer(tableId);
+    const player = currentPlayer(hand);
+    if (!player || hand.turnDeadlineMs === null) return;
+    const nowMs = Date.now();
+    let fireAtMs = hand.turnDeadlineMs;
+    const record = reconnects.find(player.userId, tableId);
+    if (record && isWithinGrace(record, nowMs)) {
+      fireAtMs = Math.max(fireAtMs, record.graceEndsAtMs);
+    }
+    const delayMs = Math.max(0, fireAtMs - nowMs);
+    const timeout = setTimeout(() => {
+      void onBlackjackTurnTimerFired(tableId, hand.handNumber, player.userId);
+    }, delayMs);
+    timeout.unref?.();
+    blackjackTurnTimers.set(tableId, {
+      playerId: player.userId,
+      handNumber: hand.handNumber,
+      deadlineMs: hand.turnDeadlineMs,
+      timeout,
+    });
+  }
+
+  /**
+   * Turn timer fired: auto-stand the player to act (unless they are
+   * still inside reconnect grace, or the turn moved on). Serialized
+   * per table like any other mutation.
+   */
+  async function onBlackjackTurnTimerFired(
+    tableId: string,
+    handNumber: number,
+    playerId: string,
+  ): Promise<void> {
+    await runAtTable(tableId, async () => {
+      const hand = blackjackGameStates.getHand(tableId);
+      if (!hand || hand.phase !== 'PLAYING' || hand.handNumber !== handNumber) {
+        clearBlackjackTurnTimer(tableId);
+        return;
+      }
+      const player = currentPlayer(hand);
+      if (!player || player.userId !== playerId) {
+        armBlackjackTurnTimer(tableId, hand);
+        return;
+      }
+      const nowMs = Date.now();
+      const record = reconnects.find(playerId, tableId);
+      if (record && isWithinGrace(record, nowMs)) {
+        armBlackjackTurnTimer(tableId, hand);
+        return;
+      }
+      if (hand.turnDeadlineMs !== null && nowMs < hand.turnDeadlineMs) {
+        armBlackjackTurnTimer(tableId, hand);
+        return;
+      }
+      const applied = applyBlackjackAction(hand, playerId, 'stand', nowMs, blackjackTurnTimeoutMs);
+      if (!applied.ok) {
+        clearBlackjackTurnTimer(tableId);
+        return;
+      }
+      const next = applied.hand;
+      blackjackGameStates.setHand(tableId, next);
+      if (blackjack) {
+        try {
+          await blackjack.recordAction(tableId, next.handId, playerId, 'STAND');
+        } catch {
+          // History is best-effort: the stand already applied.
+        }
+      }
+      await emitBlackjackStateToRoom(tableId);
+      broadcastBlackjackPublic(tableId, 'blackjack:action_updated', next, {
+        action: { playerId, type: 'stand' },
+        timeout: true,
+      });
+      if (next.phase === 'DEALER_PLAY') {
+        await settleBlackjackHand(tableId, next);
+      } else {
+        armBlackjackTurnTimer(tableId, next);
+      }
+    });
+  }
+
+  /**
+   * Deal the table's open hand. CALLER MUST HOLD the table lock.
+   * Persists the deal before the live hand is stored, so a failed
+   * persist leaves the hand in BETTING instead of a live hand the
+   * store cannot see. A dealer blackjack (or a table of instant
+   * winners) settles at once, with no player turn.
+   */
+  async function dealBlackjackHand(
+    tableId: string,
+  ): Promise<
+    | { ok: true; hand: BlackjackLiveHand }
+    | { ok: false; error: string; message: string }
+  > {
+    if (!blackjack) {
+      return { ok: false, error: 'blackjack_unavailable', message: 'blackjack tables are not available on this server' };
+    }
+    const table = await blackjack.findById(tableId);
+    if (!table) {
+      return { ok: false, error: 'blackjack_table_not_found', message: `blackjack table ${tableId} does not exist` };
+    }
+    if (table.status === 'CLOSED') {
+      return { ok: false, error: 'table_closed', message: `blackjack table ${tableId} is closed` };
+    }
+    const existing = blackjackGameStates.getHand(tableId);
+    if (existing && existing.phase !== 'SETTLED') {
+      return { ok: false, error: 'hand_in_progress', message: `hand ${existing.handNumber} is still in progress` };
+    }
+    const open = await blackjack.openHand(tableId);
+    if (!open) {
+      return { ok: false, error: 'no_open_hand', message: 'no hand is waiting for bets at this table' };
+    }
+    if (open.bets.length === 0) {
+      return { ok: false, error: 'no_bets', message: 'nobody has bet in this hand yet' };
+    }
+    const live = createLiveHand({
+      tableId,
+      handId: open.hand.id,
+      handNumber: open.hand.handNumber,
+      dealerUserId: open.hand.dealerUserId,
+      bets: open.bets.map((bet) => ({ userId: bet.userId, bet: bet.bet })),
+      deck: deps.blackjackDeck?.(),
+      turnTimeoutMs: blackjackTurnTimeoutMs,
+    });
+    const persisted = await blackjack.deal(tableId, open.hand.id, {
+      dealerCards: live.dealerCards,
+      players: live.players.map((player) => ({
+        userId: player.userId,
+        cards: player.cards,
+        status:
+          player.status === 'BLACKJACK'
+            ? 'BLACKJACK'
+            : player.status === 'DONE'
+              ? 'DONE'
+              : 'PLAYING',
+      })),
+    });
+    if (!persisted.ok) {
+      return { ok: false, error: 'deal_failed', message: `could not record the deal (${persisted.reason})` };
+    }
+    blackjackGameStates.setHand(tableId, live);
+    clearBlackjackBettingTimer(tableId);
+    await emitBlackjackStateToRoom(tableId);
+    broadcastBlackjackPublic(tableId, 'blackjack:hand_started', live, {
+      action: { playerId: live.dealerUserId, type: 'deal' },
+    });
+    if (live.phase === 'DEALER_PLAY') {
+      await settleBlackjackHand(tableId, live);
+    } else {
+      armBlackjackTurnTimer(tableId, live);
+    }
+    return { ok: true, hand: live };
+  }
+
+  /**
+   * Run dealer play + settle for a hand in DEALER_PLAY, persist the
+   * settle (best-effort, like LB-01: a DB outage never freezes the
+   * table — the live hand is still SETTLED and broadcast), and tell
+   * the room. CALLER MUST HOLD the table lock.
+   */
+  async function settleBlackjackHand(
+    tableId: string,
+    hand: BlackjackLiveHand,
+  ): Promise<BlackjackLiveHand | null> {
+    const settled = runDealerPlayAndSettle(hand);
+    if (!settled.ok) {
+      console.error(`[xb-04] settle failed at table ${tableId}: ${settled.error}`);
+      return null;
+    }
+    const next = settled.hand;
+    blackjackGameStates.setHand(tableId, next);
+    clearBlackjackTurnTimer(tableId);
+    if (blackjack) {
+      try {
+        const persisted = await blackjack.settle(tableId, next.handId, {
+          dealerCards: next.dealerCards,
+          players: next.players.map((player) => ({
+            userId: player.userId,
+            cards: player.cards,
+            outcome: player.result!,
+            payout: player.payout!,
+          })),
+          dealerNet: dealerNet(next),
+        });
+        if (!persisted.ok) {
+          console.error(
+            `[xb-04] failed to persist settle for hand ${next.handNumber} at table ${tableId}: ${persisted.reason}`,
+          );
+        }
+      } catch (error) {
+        console.error(
+          `[xb-04] failed to persist settle for hand ${next.handNumber} at table ${tableId}:`,
+          error,
+        );
+      }
+    }
+    await emitBlackjackStateToRoom(tableId);
+    broadcastBlackjackPublic(tableId, 'blackjack:hand_completed', next, {
+      results: next.results,
+    });
+    return next;
+  }
+
+  // The REST bet route arms the betting timer through this hook (see
+  // `BlackjackGatewayEvents`): a hand opens on a REST bet, and the
+  // timer must start even when nobody has joined the WS room yet.
+  if (deps.blackjackEvents) {
+    deps.blackjackEvents.onBlackjackBetPlaced = (tableId: string) => {
+      void armBlackjackBettingTimer(tableId);
+    };
   }
 
   /**
@@ -1125,6 +1578,250 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       ok(ack, { tableId });
     });
 
+    // XB-04 — join a free-play blackjack table room: the socket gets
+    // a private `blackjack:state` snapshot (its own cards only, never
+    // the deck) and the betting timer is armed for a hand still in
+    // BETTING. Only seated players (or admins) may join.
+    socket.on('blackjack:join_table', async (payload: unknown, ack: unknown) => {
+      if (!blackjack) {
+        fail(socket, ack, 'blackjack_unavailable', 'blackjack tables are not available on this server');
+        return;
+      }
+      const tableId = stringField(payload, 'tableId');
+      if (!tableId) {
+        fail(socket, ack, 'invalid_payload', 'blackjack:join_table requires { tableId }');
+        return;
+      }
+      const table = await blackjack.findById(tableId);
+      if (!table) {
+        fail(socket, ack, 'blackjack_table_not_found', `blackjack table ${tableId} does not exist`);
+        return;
+      }
+      const seated = table.seats.some((seat) => seat.userId === userId && seat.isActive);
+      if (!seated && !isAdmin) {
+        fail(socket, ack, 'not_seated', 'only seated players may join this blackjack table room');
+        return;
+      }
+      await socket.join(blackjackTableRoomId(tableId));
+      if (seated) {
+        let tablesForSocket = blackjackSeatedBySocket.get(socket.id);
+        if (!tablesForSocket) {
+          tablesForSocket = new Set<string>();
+          blackjackSeatedBySocket.set(socket.id, tablesForSocket);
+        }
+        tablesForSocket.add(tableId);
+      }
+      socket.emit('blackjack:state', await blackjackSnapshot(table, userId));
+      // Lazy-arm the betting timer: a hand opened before this server
+      // started (or a missed REST hook) still gets its 20s window.
+      await armBlackjackBettingTimer(tableId);
+      ok(ack, { tableId });
+    });
+
+    socket.on('blackjack:leave_table', async (payload: unknown, ack: unknown) => {
+      const tableId = stringField(payload, 'tableId');
+      if (!tableId) {
+        fail(socket, ack, 'invalid_payload', 'blackjack:leave_table requires { tableId }');
+        return;
+      }
+      blackjackSeatedBySocket.get(socket.id)?.delete(tableId);
+      await socket.leave(blackjackTableRoomId(tableId));
+      ok(ack, { tableId });
+    });
+
+    // XB-04 — deal the table's open hand (any seated player, or an
+    // admin). The betting timer deals automatically when it fires, so
+    // this is the early-deal path. Serialized per table with the
+    // betting-timeout deal, so the two can never deal the same hand
+    // twice.
+    socket.on('blackjack:deal', (payload: unknown, ack: unknown) => {
+      const tableId = stringField(payload, 'tableId');
+      if (!tableId) {
+        fail(socket, ack, 'invalid_payload', 'blackjack:deal requires { tableId }');
+        return;
+      }
+      void runAtTable(tableId, async () => {
+        if (!blackjack) {
+          fail(socket, ack, 'blackjack_unavailable', 'blackjack tables are not available on this server');
+          return;
+        }
+        const table = await blackjack.findById(tableId);
+        if (!table) {
+          fail(socket, ack, 'blackjack_table_not_found', `blackjack table ${tableId} does not exist`);
+          return;
+        }
+        const seated = table.seats.some((seat) => seat.userId === userId && seat.isActive);
+        if (!seated && !isAdmin) {
+          fail(socket, ack, 'not_seated', 'only seated players may deal at this blackjack table');
+          return;
+        }
+        const result = await dealBlackjackHand(tableId);
+        if (!result.ok) {
+          fail(socket, ack, result.error, result.message);
+          return;
+        }
+        ok(ack, { tableId, handNumber: result.hand.handNumber });
+      });
+    });
+
+    // XB-04 — one hit/stand. The actor's ack carries their private
+    // view (so they see the card they drew at once); the room hears
+    // `blackjack:action_updated` with the public view and every
+    // socket gets a fresh `blackjack:state`. Idempotency mirrors
+    // `game:action`: a replayed key answers the stored ack with
+    // `duplicate: true` and applies nothing.
+    socket.on('blackjack:action', (payload: unknown, ack: unknown) => {
+      const tableId = stringField(payload, 'tableId');
+      const action = isRecord(payload) ? payload['action'] : null;
+      const idempotencyKey =
+        isRecord(payload) && typeof payload['idempotencyKey'] === 'string'
+          ? (payload['idempotencyKey'] as string)
+          : null;
+      if (!tableId || (action !== 'hit' && action !== 'stand')) {
+        fail(
+          socket,
+          ack,
+          'invalid_payload',
+          'blackjack:action requires { tableId, action: "hit" | "stand" }',
+        );
+        return;
+      }
+      const playerAction = action as BlackjackPlayerAction;
+      void runAtTable(tableId, async () => {
+        if (!blackjack) {
+          fail(socket, ack, 'blackjack_unavailable', 'blackjack tables are not available on this server');
+          return;
+        }
+        const hand = blackjackGameStates.getHand(tableId);
+        if (!hand) {
+          fail(socket, ack, 'hand_not_found', 'no live hand at this blackjack table');
+          return;
+        }
+        if (idempotencyKey) {
+          const stored = idempotency.find(tableId, userId, hand.handNumber, idempotencyKey);
+          if (stored) {
+            if (isAck(ack)) ack({ ...stored, duplicate: true });
+            return;
+          }
+        }
+        const table = await blackjack.findById(tableId);
+        if (!table) {
+          fail(socket, ack, 'blackjack_table_not_found', `blackjack table ${tableId} does not exist`);
+          return;
+        }
+        const seated = table.seats.some((seat) => seat.userId === userId && seat.isActive);
+        if (!seated) {
+          fail(socket, ack, 'not_seated', 'only seated players may act at this blackjack table');
+          return;
+        }
+        const applied = applyBlackjackAction(hand, userId, playerAction, Date.now(), blackjackTurnTimeoutMs);
+        if (!applied.ok) {
+          fail(socket, ack, applied.error, applied.message);
+          return;
+        }
+        const next = applied.hand;
+        blackjackGameStates.setHand(tableId, next);
+        try {
+          await blackjack.recordAction(
+            tableId,
+            next.handId,
+            userId,
+            playerAction === 'hit' ? 'HIT' : 'STAND',
+          );
+        } catch {
+          // History is best-effort: the action already applied.
+        }
+        const ackResult = {
+          ok: true,
+          tableId,
+          handNumber: next.handNumber,
+          action: playerAction,
+          drawnCard: applied.drawnCard,
+        };
+        if (idempotencyKey) {
+          idempotency.record(tableId, userId, hand.handNumber, idempotencyKey, ackResult);
+        }
+        if (isAck(ack)) ack({ ...ackResult, hand: privateBlackjackHandView(next, userId) });
+        await emitBlackjackStateToRoom(tableId);
+        broadcastBlackjackPublic(tableId, 'blackjack:action_updated', next, {
+          action: { playerId: userId, type: playerAction },
+        });
+        if (next.phase === 'DEALER_PLAY') {
+          await settleBlackjackHand(tableId, next);
+        } else {
+          armBlackjackTurnTimer(tableId, next);
+        }
+      });
+    });
+
+    // XB-04 — resume a dropped blackjack session: rejoin the room and
+    // receive the latest private snapshot. No action is ever replayed
+    // — the snapshot *is* the current state. A player whose turn
+    // deadline slipped by while they were away gets a fresh full turn
+    // instead of being auto-played the instant they return.
+    socket.on('blackjack:reconnect', async (payload: unknown, ack: unknown) => {
+      if (!blackjack) {
+        fail(socket, ack, 'blackjack_unavailable', 'blackjack tables are not available on this server');
+        return;
+      }
+      const tableId = stringField(payload, 'tableId');
+      if (!tableId) {
+        fail(socket, ack, 'invalid_payload', 'blackjack:reconnect requires { tableId }');
+        return;
+      }
+      const table = await blackjack.findById(tableId);
+      if (!table) {
+        fail(socket, ack, 'blackjack_table_not_found', `blackjack table ${tableId} does not exist`);
+        return;
+      }
+      const seated = table.seats.some((seat) => seat.userId === userId && seat.isActive);
+      if (!seated && !isAdmin) {
+        fail(socket, ack, 'not_seated', 'only seated players may reconnect to this blackjack table');
+        return;
+      }
+      const nowMs = Date.now();
+      const record = reconnects.find(userId, tableId);
+      const resumed = record !== null;
+      const graceRemaining = record ? graceRemainingMs(record, nowMs) : 0;
+      if (record) reconnects.clear(userId, tableId);
+      await socket.join(blackjackTableRoomId(tableId));
+      if (seated) {
+        let tablesForSocket = blackjackSeatedBySocket.get(socket.id);
+        if (!tablesForSocket) {
+          tablesForSocket = new Set<string>();
+          blackjackSeatedBySocket.set(socket.id, tablesForSocket);
+        }
+        tablesForSocket.add(tableId);
+      }
+      socket.emit('blackjack:state', await blackjackSnapshot(table, userId));
+      if (resumed) {
+        io.to(blackjackTableRoomId(tableId)).emit('blackjack:player_reconnected', {
+          tableId,
+          userId,
+          serverTime: new Date(nowMs).toISOString(),
+        });
+      }
+      const hand = blackjackGameStates.getHand(tableId);
+      const current = hand ? currentPlayer(hand) : null;
+      if (
+        hand &&
+        current &&
+        current.userId === userId &&
+        hand.turnDeadlineMs !== null &&
+        nowMs >= hand.turnDeadlineMs
+      ) {
+        const fresh: BlackjackLiveHand = {
+          ...hand,
+          turnDeadlineMs: nowMs + blackjackTurnTimeoutMs,
+        };
+        blackjackGameStates.setHand(tableId, fresh);
+        armBlackjackTurnTimer(tableId, fresh);
+      } else if (hand) {
+        armBlackjackTurnTimer(tableId, hand);
+      }
+      ok(ack, { tableId, reconnected: resumed, graceRemainingMs: graceRemaining });
+    });
+
     // CHAT-01 — post one chat message to a table room or a tournament
     // room. Table chat is only for the seated players of that table
     // (admins may spectate + speak); tournament chat is only for the
@@ -1399,13 +2096,22 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
     // A second tab of the same player still in the room means no
     // disconnect is recorded at all. The timer for their turn, if any,
     // is re-armed so it waits for grace to end instead of firing.
+    // XB-04 — the same applies to blackjack tables (their own rooms,
+    // `blackjack:player_disconnected`, turn timer held for grace).
     socket.on('disconnect', () => {
       const tableIds = seatedBySocket.get(socket.id);
       seatedBySocket.delete(socket.id);
-      if (!tableIds || tableIds.size === 0) return;
+      const blackjackTableIds = blackjackSeatedBySocket.get(socket.id);
+      blackjackSeatedBySocket.delete(socket.id);
+      if (
+        (!tableIds || tableIds.size === 0) &&
+        (!blackjackTableIds || blackjackTableIds.size === 0)
+      ) {
+        return;
+      }
       void (async () => {
         const nowMs = Date.now();
-        for (const tableId of tableIds) {
+        for (const tableId of tableIds ?? []) {
           const roomSockets = await io.in(tableRoomId(tableId)).fetchSockets();
           const stillConnected = roomSockets.some(
             (roomSocket) => (roomSocket.data as GatewaySocketData).userId === userId,
@@ -1421,6 +2127,23 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           });
           const armed = armedTimers.get(tableId);
           if (armed) scheduleArmedTimer(tableId, armed.timer);
+        }
+        for (const tableId of blackjackTableIds ?? []) {
+          const roomSockets = await io.in(blackjackTableRoomId(tableId)).fetchSockets();
+          const stillConnected = roomSockets.some(
+            (roomSocket) => (roomSocket.data as GatewaySocketData).userId === userId,
+          );
+          if (stillConnected) continue;
+          const record = reconnects.record(userId, tableId, nowMs, reconnectGraceMs);
+          io.to(blackjackTableRoomId(tableId)).emit('blackjack:player_disconnected', {
+            tableId,
+            userId,
+            disconnectedAt: new Date(record.disconnectedAtMs).toISOString(),
+            graceEndsAt: new Date(record.graceEndsAtMs).toISOString(),
+            serverTime: new Date(nowMs).toISOString(),
+          });
+          const hand = blackjackGameStates.getHand(tableId);
+          if (hand) armBlackjackTurnTimer(tableId, hand);
         }
       })();
     });

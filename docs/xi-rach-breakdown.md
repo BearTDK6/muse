@@ -54,13 +54,30 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   trùng không trừ/hoàn 2 lần) + audit log như các API poker.
 
 ### XB-04 — WebSocket gameplay xì rách — Issue #69
-- Status: todo.
-- WS events trên gateway hiện có: chia bài (bài cái úp 1 lá), lượt
-  rút/dằn từng người chơi, cái tự chơi cuối ván, chốt tiền + broadcast
-  kết quả. Timer: đặt cược 20s, mỗi lượt rút/dằn 20s (hết giờ tự dằn),
-  reconnect grace 60s như poker; state đồng bộ lại cho người reconnect
-  giữa ván. Chỉ người trong bàn mới nhận state đầy đủ; bài úp không lộ
-  trước khi lật.
+- Status: **dev-done** (2026-12-07) — QA issue chờ tạo.
+- WS events trên gateway hiện có, room riêng `blackjack-table:<id>`
+  (tách khỏi room poker `table:<id>`): `blackjack:join_table` /
+  `leave_table` (snapshot riêng `blackjack:state` — chỉ bài của mình,
+  bài cái úp 1 lá, người khác chỉ thấy số lá + status),
+  `blackjack:deal` (người ngồi bàn bất kỳ hoặc admin; hết 20s đặt cược
+  tự chia), `blackjack:action` hit/stand (ack mang view riêng để thấy
+  lá vừa rút, room nghe `blackjack:action_updated` view công khai +
+  state riêng từng socket; idempotency key như `game:action`),
+  `blackjack:reconnect` (snapshot mới nhất, fresh turn nếu deadline
+  đã trôi, grace 60s như poker; `blackjack:player_disconnected` /
+  `player_reconnected`). Cái tự chơi cuối ván (rút < 16, dằn ≥ 16),
+  settle theo XB-02 rồi broadcast `blackjack:hand_completed` (lật hết
+  bài + results + payouts). Timer: đặt cược 20s (arm từ route REST bet
+  qua hook `blackjackEvents`, lazy-arm khi join), mỗi lượt 20s (hết giờ
+  tự dằn, `timeout: true`; rút bài không gia hạn lượt; người kế được
+  lượt mới). Live hand chỉ ở memory (`blackjack-game.ts`, như
+  `HandState` poker); deal/settle ghi xuống DB qua store mới
+  (`openHand`/`deal`/`recordAction`/`settle`, cả 2 store): settle
+  idempotent (settle lần 2 không động chip), trả payout về ghế, cái
+  nhận net (bets − payouts, floor 0 — người chơi luôn được trả đủ),
+  bàn về OPEN, hand SETTLED + completedAt, action DEAL/HIT/STAND/
+  SETTLE. Test mới `blackjack-04.test.ts` (12 test, deck cố định qua
+  seam `blackjackDeck`).
 
 ### XB-05 — Web UI bàn xì rách — Issue #70
 - Status: todo.

@@ -541,6 +541,10 @@ are live.
 **WS-03 implemented (2026-12-05):** disconnect / reconnect with a 60s
 grace period, `game:reconnect`, and the turn timer (see below).
 
+**XB-04 implemented (2026-12-07):** `blackjack:*` events for free-play
+xì rách tables — deal, hit/stand, dealer auto-play, settle, betting
+and turn timers, reconnect with grace (see below).
+
 **CHAT-01 implemented (2026-12-05):** `chat:send` / `chat:new_message`
 / `chat:history` — table-scoped and tournament-scoped rooms (see
 below).
@@ -696,6 +700,69 @@ disconnected and still inside grace, the timer waits for grace to end
 instead of firing — the timer only auto-plays *after* grace. A player
 who reconnects after their turn deadline slipped by gets a fresh full
 turn instead of being auto-played the instant they return.
+
+### XB-04 — blackjack WS gameplay (xì rách)
+
+Free-play blackjack tables (§1.11) are played over Socket.IO in their
+own room, `blackjack-table:<id>`, with `blackjack:*` events — separate
+from the poker `table:<id>` room and `game:*` events. A REST bet
+(XB-03) opens the hand in `BETTING`; the gateway deals it, drives the
+turns, plays the dealer and settles it.
+
+Client → server:
+
+| Event | Payload | Server answer |
+| --- | --- | --- |
+| `blackjack:join_table` | `{ tableId }` | ack `{ ok: true, tableId }` + `blackjack:state` snapshot to that socket only |
+| `blackjack:leave_table` | `{ tableId }` | ack `{ ok: true, tableId }` |
+| `blackjack:deal` | `{ tableId }` | ack `{ ok: true, tableId, handNumber }` + `blackjack:hand_started` to the room + a private `blackjack:state` to every socket in the room |
+| `blackjack:action` | `{ tableId, action: "hit" \| "stand", idempotencyKey? }` | ack `{ ok: true, tableId, handNumber, action, drawnCard, hand }` (private view) + `blackjack:action_updated` to the room + a fresh private `blackjack:state` to every socket |
+| `blackjack:reconnect` | `{ tableId }` | ack `{ ok: true, tableId, reconnected, graceRemainingMs }` + `blackjack:state` snapshot to that socket only |
+
+Only seated players (or admins) may join, deal or act; a non-seated
+player gets `not_seated`, an unknown table `blackjack_table_not_found`.
+`blackjack:deal` is any seated player (or an admin) — the dealer is a
+player at the table, never a bot. Dealing with no open hand is
+`no_open_hand`; dealing a hand already in progress is
+`hand_in_progress`. A bet placed after the deal is refused by REST
+with `betting_closed` (§1.11).
+
+The `blackjack:state` snapshot is `{ table, hand, serverTime }` where
+`hand` is the private view for the requester: their own cards, the
+dealer's face-up card (1 card, hole card hidden), other players' card
+counts + statuses only — never the deck, never another player's cards.
+Before the deal, `hand` is the `BETTING` view (dealer, bets so far,
+`bettingDeadlineMs`). At settle everything is revealed, so
+`blackjack:hand_completed` carries the full view with `results`
+(`[{ userId, bet, outcome, payout, net }]`, XB-02 payouts: normal win
+2×, blackjack / xì bàn / ngũ linh 3×, push 1×, loss 0).
+
+Timers: the betting window is 20s — armed by the REST bet route (and
+lazily on join for a hand opened before the server started); when it
+fires, the hand is dealt automatically. Each hit/stand turn is 20s;
+when it fires, the player is auto-stood and the room hears
+`blackjack:action_updated` with `timeout: true`. A hit keeps the same
+turn deadline (drawing a card grants no fresh turn); the next player
+gets a full new turn. When the last player stands, busts, or hits
+ngũ linh / xì dách, the dealer plays automatically (draws < 16,
+stands ≥ 16) and the hand settles: seat chips move (payouts to the
+players, the net to the dealer seat — the dealer seat is floored at
+0, players are always paid in full) and the table flips back to `OPEN`.
+Settle is idempotent: settling an already-settled hand moves no chips
+(XB-06).
+
+Idempotency mirrors `game:action`: a replayed `idempotencyKey` on
+`blackjack:action` answers the stored ack with `duplicate: true` and
+applies nothing (no second card drawn, no second broadcast). Only a
+successfully applied action records its key.
+
+Reconnect mirrors WS-03: a disconnect is recorded with the same 60s
+grace (`blackjack:player_disconnected` with `disconnectedAt` /
+`graceEndsAt`); while the player to act is inside grace the turn timer
+waits for grace to end. `blackjack:reconnect` rejoins the room and
+returns the latest private snapshot; a player whose turn deadline
+slipped by while away gets a fresh full turn. A second tab of the same
+player still in the room means no disconnect is recorded.
 
 ### WS-04 — poker table UI (game room)
 
@@ -954,6 +1021,12 @@ before going public.
 | `chat:history` | Recent chat history on join — CHAT-01 (`{ scope, scopeId, messages, serverTime }`) |
 | `chat:muted` | A user was muted/unmuted in a room — CHAT-02 (`{ scope, scopeId, userId, muted, mutedUntil, serverTime }`) |
 | `leaderboard:updated` | Ranking update (`{ tournamentId, results, serverTime }`) — LB-01 |
+| `blackjack:state` | Current blackjack state (private view per player) — XB-04 |
+| `blackjack:hand_started` | Blackjack hand dealt — XB-04 |
+| `blackjack:action_updated` | Blackjack hit/stand (with `timeout: true` on auto-stand) — XB-04 |
+| `blackjack:hand_completed` | Blackjack hand settled, cards revealed (`{ tableId, handNumber, hand, results, serverTime }`) — XB-04 |
+| `blackjack:player_disconnected` | A seated blackjack player dropped; grace window — XB-04 |
+| `blackjack:player_reconnected` | A dropped blackjack player resumed their session — XB-04 |
 
 ## 3. State visibility
 

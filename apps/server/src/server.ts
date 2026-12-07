@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { balanceTables, publicHandView } from '@company-poker-club/poker-engine';
+import { balanceTables, publicHandView, type Card } from '@company-poker-club/poker-engine';
 import type { Server as SocketServer } from 'socket.io';
 import type { AuditLogEntry, AuditLogStore } from './audit.ts';
 import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from './auth.ts';
@@ -15,7 +15,7 @@ import {
 import { computeBlindClock, toPublicBlindClock } from './blind-clock.ts';
 import type { ChatMuteStore, ChatRateLimiter, ChatStore } from './chat.ts';
 import { corsHeadersForOrigin, corsPreflightHeaders, DEFAULT_ALLOWED_ORIGINS } from './cors.ts';
-import { createGateway } from './gateway.ts';
+import { createGateway, type BlackjackGatewayEvents } from './gateway.ts';
 import { InMemoryGameStateStore, type GameStateStore } from './game-state.ts';
 import {
   toPublicRegistration,
@@ -113,6 +113,15 @@ export interface AppConfig {
    */
   blackjack?: BlackjackTableStore;
   blackjackWallets?: WalletStore;
+  /**
+   * XB-04 — blackjack WS timers (tests only): the betting window and
+   * the hit/stand turn length (defaults 20s each, see
+   * `blackjack-game.ts`), plus a shoe factory for deterministic hands
+   * in tests. Production uses the defaults and a shuffled shoe.
+   */
+  blackjackBettingTimeoutMs?: number;
+  blackjackTurnTimeoutMs?: number;
+  blackjackDeck?: () => Card[];
   /**
    * CORS allowlist (issue #58) shared by the REST API and the gateway:
    * only these origins get `Access-Control-Allow-Origin` / a WS
@@ -391,6 +400,15 @@ export function createAppServer(config: AppConfig): Server {
     new InMemoryBlackjackTableStore(
       config.blackjackWallets ?? (users as unknown as WalletStore),
     );
+
+  /**
+   * XB-04 — the REST ↔ WS seam for blackjack: the gateway fills in
+   * `onBlackjackBetPlaced` when it starts (see `gateway.ts`), and the
+   * bet route below calls it after a successful bet so the 20s
+   * betting timer arms even when nobody has joined the table's WS
+   * room yet.
+   */
+  const blackjackEvents: BlackjackGatewayEvents = {};
 
   /** XB-03 — a blackjack table with each seat's public profile attached. */
   async function enrichBlackjackTable(table: BlackjackTableRecord): Promise<Record<string, unknown>> {
@@ -2028,6 +2046,9 @@ export function createAppServer(config: AppConfig): Server {
               handNumber: result.hand.handNumber,
             },
           });
+          // XB-04 — arm the 20s betting timer (auto-deal when it
+          // fires); a replayed bet changes nothing, so it arms nothing.
+          blackjackEvents.onBlackjackBetPlaced?.(result.table.id);
         }
         sendJson(res, result.replayed ? 200 : 201, {
           table: await enrichBlackjackTable(result.table),
@@ -2067,6 +2088,11 @@ export function createAppServer(config: AppConfig): Server {
     reconnectGraceMs: config.reconnectGraceMs,
     turnTimeoutMs: config.turnTimeoutMs,
     corsAllowedOrigins: config.corsAllowedOrigins,
+    blackjack,
+    blackjackBettingTimeoutMs: config.blackjackBettingTimeoutMs,
+    blackjackTurnTimeoutMs: config.blackjackTurnTimeoutMs,
+    blackjackDeck: config.blackjackDeck,
+    blackjackEvents,
   });
 
   return server;

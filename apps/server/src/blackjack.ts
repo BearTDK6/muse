@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import type { Card } from '@company-poker-club/poker-engine';
+import type { BlackjackSettleOutcome } from './blackjack-engine.ts';
 
 /**
  * XB-03 — REST API for free-play blackjack (xì rách) tables + betting +
@@ -363,7 +365,96 @@ export interface BlackjackTableStore {
    * hand until XB-04 settles it.
    */
   bet(tableId: string, userId: string, amount: number): Promise<BlackjackBetResult>;
+  /**
+   * XB-04 — the table's open hand still in BETTING, with its bets, or
+   * null when there is none (no hand, or the hand already moved past
+   * betting). The gateway deals from this.
+   */
+  openHand(tableId: string): Promise<BlackjackOpenHand | null>;
+  /**
+   * XB-04 — record the deal: the hand moves BETTING -> PLAYING with
+   * the dealer cards and each player's dealt cards. A DEAL action row
+   * is written for the hand.
+   */
+  deal(
+    tableId: string,
+    handId: string,
+    input: BlackjackDealInput,
+  ): Promise<BlackjackDealResult>;
+  /**
+   * XB-04 — record one HIT / STAND action for the hand (best-effort
+   * history for XB-06). Returns false when the hand does not exist.
+   */
+  recordAction(
+    tableId: string,
+    handId: string,
+    userId: string,
+    actionType: 'HIT' | 'STAND',
+    amount?: number,
+  ): Promise<boolean>;
+  /**
+   * XB-04 — settle the hand: the hand moves to SETTLED (completedAt
+   * set), each player's result + payout is recorded, payouts are
+   * credited to the players' seats, the dealer seat takes the net
+   * (`dealerNet` = bets held - payouts, floored at 0 — see below),
+   * SETTLE action rows are written, and the table flips back to OPEN.
+   * Idempotent: settling an already-SETTLED hand returns ok with
+   * `alreadySettled: true` and moves no chips (XB-06).
+   *
+   * Dealer floor: the dealer only has to hold 5x maxBet to deal
+   * (XB-03), but a table of special wins can owe more than that — the
+   * players are always paid in full, and the dealer seat stops at 0.
+   * The shortfall is the house covering the dealer, and it can only
+   * happen when several players hit specials at big bets in one hand.
+   */
+  settle(
+    tableId: string,
+    handId: string,
+    input: BlackjackSettleInput,
+  ): Promise<BlackjackSettleResult>;
 }
+
+export interface BlackjackOpenHand {
+  hand: BlackjackHandSummary;
+  bets: BlackjackBetRecord[];
+}
+
+export interface BlackjackDealPlayerInput {
+  userId: string;
+  cards: Card[];
+  /** 'BLACKJACK' when dealt blackjack, 'DONE' when dealt xì bàn (two aces). */
+  status: 'PLAYING' | 'BLACKJACK' | 'DONE';
+}
+
+export interface BlackjackDealInput {
+  dealerCards: Card[];
+  players: BlackjackDealPlayerInput[];
+}
+
+export type BlackjackDealResult =
+  | { ok: true; hand: BlackjackHandSummary }
+  | { ok: false; reason: 'hand_not_found' | 'hand_not_betting' };
+
+export interface BlackjackSettlePlayerInput {
+  userId: string;
+  cards: Card[];
+  outcome: BlackjackSettleOutcome;
+  payout: number;
+}
+
+export interface BlackjackSettleInput {
+  dealerCards: Card[];
+  players: BlackjackSettlePlayerInput[];
+  /**
+   * Net chips for the dealer seat: sum(bets) - sum(payouts). May be
+   * negative; the store floors the dealer seat at 0 (see `settle`).
+   */
+  dealerNet: number;
+}
+
+export type BlackjackSettleResult =
+  | { ok: true; table: BlackjackTableRecord; alreadySettled: boolean }
+  | { ok: false; reason: 'hand_not_found' | 'hand_not_playing' };
 
 /** Hands that are still in play: a bet or a leave is blocked by them. */
 const UNSETTLED_HAND_STATUSES: readonly BlackjackHandStatus[] = [
@@ -382,6 +473,26 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
   private hands = new Map<string, BlackjackHandSummary>();
   private handBets = new Map<string, Map<string, BlackjackBetRecord>>();
   private handNumbers = new Map<string, number>();
+  /**
+   * XB-04 — dealt cards + settle results per hand, mirroring the
+   * `BlackjackHand` / `BlackjackHandPlayer` rows the Prisma store
+   * keeps (XB-06 history reads them there; the live game itself reads
+   * the gateway's live hand, not this map).
+   */
+  private handCards = new Map<
+    string,
+    {
+      dealerCards: Card[];
+      players: Map<string, { cards: Card[]; status: string; result: string | null; payout: number }>;
+    }
+  >();
+  /** XB-04 — next `BlackjackAction.sequence` per hand. */
+  private actionSequences = new Map<string, number>();
+  /** XB-04 — recorded HIT / STAND / DEAL / SETTLE actions per hand (parity with the Prisma rows). */
+  private handActions = new Map<
+    string,
+    Array<{ userId: string; actionType: string; amount: number; sequence: number }>
+  >();
   private wallets: {
     walletBalance(userId: string): Promise<number | null>;
     adjustWallet(userId: string, delta: number): Promise<number | null>;
@@ -567,5 +678,110 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
     };
     this.handBets.get(hand.id)!.set(userId, bet);
     return { ok: true, table, hand, bet, replayed: false };
+  }
+
+  async openHand(tableId: string): Promise<BlackjackOpenHand | null> {
+    const table = this.byId.get(tableId);
+    if (!table) return null;
+    const hand = this.currentHand(table);
+    if (!hand || hand.status !== 'BETTING') return null;
+    const bets = [...(this.handBets.get(hand.id)?.values() ?? [])];
+    return { hand, bets };
+  }
+
+  async deal(
+    tableId: string,
+    handId: string,
+    input: BlackjackDealInput,
+  ): Promise<BlackjackDealResult> {
+    const table = this.byId.get(tableId);
+    if (!table) return { ok: false, reason: 'hand_not_found' };
+    const hand = this.hands.get(handId);
+    if (!hand || hand.tableId !== tableId) return { ok: false, reason: 'hand_not_found' };
+    if (hand.status !== 'BETTING') return { ok: false, reason: 'hand_not_betting' };
+    hand.status = 'PLAYING';
+    const players = new Map<
+      string,
+      { cards: Card[]; status: string; result: string | null; payout: number }
+    >();
+    for (const player of input.players) {
+      players.set(player.userId, {
+        cards: [...player.cards],
+        status: player.status === 'DONE' ? 'DONE' : player.status,
+        result: null,
+        payout: 0,
+      });
+    }
+    this.handCards.set(handId, { dealerCards: [...input.dealerCards], players });
+    const sequence = (this.actionSequences.get(handId) ?? 0) + 1;
+    this.actionSequences.set(handId, sequence);
+    const actions = this.handActions.get(handId) ?? [];
+    actions.push({ userId: hand.dealerUserId, actionType: 'DEAL', amount: 0, sequence });
+    this.handActions.set(handId, actions);
+    return { ok: true, hand };
+  }
+
+  async recordAction(
+    tableId: string,
+    handId: string,
+    userId: string,
+    actionType: 'HIT' | 'STAND',
+    amount = 0,
+  ): Promise<boolean> {
+    const hand = this.hands.get(handId);
+    if (!hand || hand.tableId !== tableId) return false;
+    const sequence = (this.actionSequences.get(handId) ?? 0) + 1;
+    this.actionSequences.set(handId, sequence);
+    const actions = this.handActions.get(handId) ?? [];
+    actions.push({ userId, actionType, amount, sequence });
+    this.handActions.set(handId, actions);
+    return true;
+  }
+
+  async settle(
+    tableId: string,
+    handId: string,
+    input: BlackjackSettleInput,
+  ): Promise<BlackjackSettleResult> {
+    const table = this.byId.get(tableId);
+    if (!table) return { ok: false, reason: 'hand_not_found' };
+    const hand = this.hands.get(handId);
+    if (!hand || hand.tableId !== tableId) return { ok: false, reason: 'hand_not_found' };
+    if (hand.status === 'SETTLED') return { ok: true, table, alreadySettled: true };
+    if (hand.status !== 'PLAYING' && hand.status !== 'DEALER_PLAY') {
+      return { ok: false, reason: 'hand_not_playing' };
+    }
+    hand.status = 'SETTLED';
+    hand.completedAt = new Date();
+    const stored = this.handCards.get(handId);
+    if (stored) {
+      stored.dealerCards = [...input.dealerCards];
+      for (const result of input.players) {
+        const entry = stored.players.get(result.userId);
+        if (entry) {
+          entry.cards = [...result.cards];
+          entry.status = 'DONE';
+          entry.result = result.outcome;
+          entry.payout = result.payout;
+        }
+      }
+    }
+    for (const result of input.players) {
+      const seat = this.activeSeat(table, result.userId);
+      if (seat) seat.chipBalance += result.payout;
+      const sequence = (this.actionSequences.get(handId) ?? 0) + 1;
+      this.actionSequences.set(handId, sequence);
+      const actions = this.handActions.get(handId) ?? [];
+      actions.push({ userId: result.userId, actionType: 'SETTLE', amount: result.payout, sequence });
+      this.handActions.set(handId, actions);
+    }
+    const dealerSeat = this.activeSeat(table, hand.dealerUserId);
+    if (dealerSeat) {
+      // Dealer floor: players are always paid in full; the dealer
+      // seat stops at 0 (see the `settle` doc on the interface).
+      dealerSeat.chipBalance = Math.max(0, dealerSeat.chipBalance + input.dealerNet);
+    }
+    table.status = 'OPEN';
+    return { ok: true, table, alreadySettled: false };
   }
 }

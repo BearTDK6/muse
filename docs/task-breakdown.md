@@ -1690,3 +1690,28 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   migration, `chipBalance` DEFAULT 10000, CHECK có mặt, UPDATE ví về -1
   bị DB từ chối); DB scratch đã xóa.
 
+### XB-04 — [Muse] WebSocket gameplay xì rách
+- Status: **dev-done** (2026-12-07) — Issue GitHub #69; QA issue chờ tạo.
+- Đã làm: file mới `apps/server/src/blackjack-game.ts` — live hand
+  machine thuần + view riêng/công khai (`createLiveHand`,
+  `applyBlackjackAction`, `runDealerPlayAndSettle`, `dealerNet`,
+  `privateBlackjackHandView` / `publicBlackjackHandView` /
+  `bettingBlackjackHandView`, `InMemoryBlackjackGameStore`); mở rộng
+  `BlackjackTableStore` (`openHand` / `deal` / `recordAction` /
+  `settle`) trên cả 2 store (`blackjack.ts` in-memory + `db.ts`
+  Prisma, settle trong 1 transaction, idempotent); gateway
+  (`gateway.ts`) thêm room `blackjack-table:<id>` + events
+  `blackjack:join_table` / `leave_table` / `deal` / `action` /
+  `reconnect` (+ `disconnect` ghi nhận reconnect như poker), timer
+  đặt cược 20s (arm từ route bet qua `blackjackEvents`, lazy-arm khi
+  join) + lượt 20s (tự dằn, grace-aware), idempotency key cho action;
+  `server.ts` nối store + hook + config timeouts/deck; docs
+  api-contract §2 (mục XB-04 + bảng Server → Client). Test mới
+  `apps/server/test/blackjack-04.test.ts` (12 test, deck cố định qua
+  seam `blackjackDeck`).
+- Kiểm chứng dev: `npm test` 390/390 (378 cũ + 12 mới); lint 0 errors
+  (2 warning `<img>` đã biết ở PokerTable.tsx); typecheck pass.
+- Lưu ý: cái chỉ cần ≥ 5× maxBet để làm cái (XB-03) nhưng một bàn
+  toàn thắng đặc biệt có thể nợ hơn số đó — người chơi luôn được trả
+  đủ, ghế cái floor ở 0 (phần thiếu coi như nhà cái bù); QA/XB-06 có
+  thể đặt lại luật khi kiểm toán chip.
