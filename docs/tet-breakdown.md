@@ -197,8 +197,7 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-05 — Bảng điều khiển MC (host panel) — Issue #83
 
-- Status: **dev-done** (2026-12-08) — Issue GitHub #83 (đã đóng);
-  QA issue #89 (chờ QA).
+- Status: **qa-passed** (2026-12-08) — dev commit `2f0a9c8`, QA issue #89 (đạt, đã đóng; QA commit `68501fe`).
 - Panel MC thu gọn được trong tab `/tet`: chọn câu, bắt đầu/dừng/reset
   timer, chọn đội trả lời, mở đáp án, xác nhận đúng/sai + cộng điểm,
   chuyển quyền/cướp lượt, chuyển câu/vòng, kết thúc game; hoàn tác lần
@@ -242,3 +241,16 @@ project riêng. Issue GitHub #79..#83.
   phân biệt bằng mắt (đã có opacity 0.45 từ QA TET-04 — cần kiểm tra
   lại trên trình duyệt thật); R không có tác dụng khi đồng hồ đang
   chạy/đang trả lời là đúng thiết kế (nút disabled ngoài pha `timeUp`).
+- QA (2026-12-08 ~02:50–03:13 +07, issue #89 — ĐẠT): `npm test`
+  612/612 (gồm 19 kiểm chứng biên độc lập mới
+  `qa-tet05-checks.test.ts`), lint 0 errors, typecheck pass, build
+  pass. Live chơi trọn 30 câu (500–400): bộ chọn câu khóa cả câu
+  chấm 0 điểm, phím tắt đủ, cướp lượt V1, cược hết + hoàn tác V5
+  đúng. Sửa 3 lỗi nhỏ trong cùng lần chạy (commit `68501fe`, kiểm
+  chứng lại live đều PASS): (1) nút vàng disabled vẫn sáng dù đã có
+  opacity 0.45 → thành nền xám-nâu phẳng khi disabled; (2) V5 câu
+  2–5 ghi 0 điểm khi MC quên đặt cược lại (đúng luật TET-02: cược
+  chỉ tính cho từng câu) mà panel không báo → thêm cảnh báo
+  `zeroBetTeams` trong lúc câu đang diễn ra + dòng gợi ý trong ô
+  cược; (3) ô nhập cược giữ giá trị cũ sang câu sau → tự xóa mỗi
+  khi sang câu mới.
