@@ -130,7 +130,7 @@ TOKEN=$(curl -s -X POST http://localhost:3001/api/auth/login \
 
 curl -s -X POST http://localhost:3001/api/tournaments \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"Friday Night","maxPlayers":20,"startingChips":10000,"smallBlind":50,"bigBlind":100,"blindIntervalMinutes":10,"startsAt":"2026-12-11T19:00:00+07:00"}'
+  -d '{"name":"Friday Night","maxPlayers":20,"startingChips":10000,"smallBlind":50,"bigBlind":100,"blindInterval":10,"startsAt":"2026-12-11T19:00:00+07:00"}'
 ```
 
 Players register from the Tournaments page (waiting room → Register), then

@@ -30,13 +30,13 @@ services:
         # web and API share one origin through a proxy: point it at the
         # public API origin instead when they are separate, e.g.
         # NEXT_PUBLIC_API_URL=https://api.poker.company.example
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL-http://localhost:3001}
     ports:
       - "3000:3000"
     environment:
       PORT: 3000
       # Must match the build arg above at runtime for server-side fetches.
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL-http://localhost:3001}
     depends_on:
       app:
         condition: service_healthy
