@@ -95,11 +95,24 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-03 — Bộ 30 câu hỏi Tết — Issue #81
 
-- Status: **todo**.
+- Status: **dev-done** (2026-12-08) — QA issue chờ tạo.
 - File dữ liệu `apps/web/src/lib/tet/questions.ts` (type `Question` theo
-  PRD §5.4); đủ 30 câu đúng số lượng/điểm/thời gian từng vòng; tỷ trọng
-  theo PRD §9; mọi câu có đáp án + giải thích; vòng 3 dùng gợi ý SVG
-  nội tuyến.
+  PRD §5.4: id, roundId, type, question, answer, explanation, options?,
+  points, duration; thêm `category` cho tỷ trọng §9, `scrambled` cho
+  V2, `svgHint` cho V3) + helper `questionsForRound`/`getQuestion`;
+  đủ 30 câu đúng số lượng/điểm/thời gian từng vòng (10+5+5+5+5);
+  tỷ trọng §9: từ vựng 6, thành ngữ/tục ngữ 7, văn hóa/phong tục 8,
+  chơi chữ/câu đố mẹo 6, ca dao/câu đối/văn học 3; V2 xáo chữ kiểm tra
+  đúng đa tập chữ cái của đáp án (đã sửa 2 lỗi dữ liệu tự phát hiện:
+  "Mai" dùng A thường không phải Á, "Lì xì" có hai chữ ì); V3 gợi ý
+  SVG nội tuyến (bánh chưng, hoa đào, lì xì, mâm ngũ quả, câu đối),
+  không chứa đáp án; V4/V5 trắc nghiệm 4 lựa chọn, đáp án nằm trong
+  options; mọi câu có đáp án + giải thích cho MC, độ khó tăng dần
+  trong từng vòng; test mới `apps/web/test/tet-03.test.ts` (14 test).
+  Kiểm chứng: `npm test` 505/505, lint 0 errors (2 warning cũ),
+  typecheck pass, `next build` pass (route `/tet`). Lưu ý: 1 lần chạy
+  full suite test XB-04 fail thoáng qua do timing (flaky đã biết),
+  chạy lại pass 505/505.
 
 ### TET-04 — Sân khấu (stage UI) — Issue #82
 

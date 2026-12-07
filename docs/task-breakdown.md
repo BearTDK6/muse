@@ -1800,3 +1800,20 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   serialize/parse round-trip + localStorage hỏng → null, chơi trọn
   30 câu → gameOver (A 890 / B 0, 28 log điểm) và hòa → `draw`.
   Không sửa code dev; chỉ thêm file test QA.
+
+### TET-03 — [Muse] Bộ 30 câu hỏi Tết
+- Status: **dev-done** (2026-12-08) — Issue GitHub #81 (đã đóng);
+  QA issue chờ tạo.
+- Đã làm: file dữ liệu `apps/web/src/lib/tet/questions.ts` (type
+  `Question` theo PRD §5.4 + `category` cho tỷ trọng §9, `scrambled`
+  cho V2, `svgHint` cho V3) + helper `questionsForRound`/`getQuestion`;
+  đủ 30 câu đúng số lượng/điểm/thời gian từng vòng (10+5+5+5+5);
+  tỷ trọng §9: từ vựng 6, thành ngữ/tục ngữ 7, văn hóa/phong tục 8,
+  chơi chữ/câu đố mẹo 6, ca dao/câu đối/văn học 3; V2 xáo chữ kiểm tra
+  đúng đa tập chữ cái của đáp án; V3 gợi ý SVG nội tuyến (bánh chưng,
+  hoa đào, lì xì, mâm ngũ quả, câu đối), không chứa đáp án; V4/V5
+  trắc nghiệm 4 lựa chọn, đáp án nằm trong options; mọi câu có đáp
+  án + giải thích cho MC, độ khó tăng dần trong từng vòng; test mới
+  `apps/web/test/tet-03.test.ts` (14 test). Kiểm chứng: `npm test`
+  505/505, lint 0 errors (2 warning cũ), typecheck pass, `next build`
+  pass (route `/tet`).
