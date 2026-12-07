@@ -314,7 +314,12 @@ export function newBettors(
   next: BlackjackHandView | null,
 ): BlackjackPlayerView[] {
   if (next === null || next.phase !== 'BETTING') return [];
-  const prevIds = new Set((prev?.players ?? []).map((player) => player.userId));
+  // A new hand starts fresh: everyone betting in it is new to the
+  // feed, even if they also played the previous hand (comparing
+  // player ids only would swallow their first bet of the new hand —
+  // found by QA XB-05).
+  if (prev === null || prev.handId !== next.handId) return [...next.players];
+  const prevIds = new Set(prev.players.map((player) => player.userId));
   return next.players.filter((player) => !prevIds.has(player.userId));
 }
 
@@ -323,4 +328,55 @@ export function blackjackSeatName(seat: BlackjackSeatView): string {
   const profile = seat.user;
   if (!profile) return `Seat ${seat.seatNumber}`;
   return profile.nickname ? `${profile.fullName} (${profile.nickname})` : profile.fullName;
+}
+
+/**
+ * Merge a public hand view (from `blackjack:hand_started` /
+ * `blackjack:action_updated` / `blackjack:hand_completed`, broadcast
+ * to the whole room) into the snapshot, keeping our own cards.
+ *
+ * A public view never carries the viewer's own cards or the dealer's
+ * full hand, and its `value` fields are the public ones (dealer: up
+ * card only; players: null). Taking those values verbatim would
+ * downgrade what the viewer already knows: the dealer would see both
+ * their cards with a total counting only the up card, and a player
+ * would briefly lose their own displayed total until the next private
+ * snapshot arrives. So when the incoming view carries no cards for a
+ * hand, the previous (private) value is kept — after the reveal the
+ * public view carries the full cards, and then its value is taken.
+ * Found live by QA XB-05 (dealer showed 4♥ 6♠ with total "4").
+ */
+export function mergePublicHand(
+  prev: BlackjackSnapshot | null,
+  hand: BlackjackHandView,
+): BlackjackHandView {
+  if (prev?.hand?.handNumber !== hand.handNumber) {
+    // A new hand: the public view is all we have until the next
+    // private snapshot arrives (the gateway sends one right after).
+    return { ...hand, players: hand.players.map((p) => ({ ...p, cards: undefined })) };
+  }
+  const prevPlayers = new Map(prev.hand.players.map((p) => [p.userId, p]));
+  return {
+    ...hand,
+    dealer: {
+      ...hand.dealer,
+      cards: hand.dealer.cards ?? prev.hand.dealer.cards,
+      upCard: hand.dealer.upCard ?? prev.hand.dealer.upCard,
+      value:
+        hand.dealer.cards !== undefined
+          ? hand.dealer.value
+          : (prev.hand.dealer.value ?? hand.dealer.value),
+    },
+    players: hand.players.map((p) => {
+      const prevPlayer = prevPlayers.get(p.userId);
+      return {
+        ...p,
+        cards: p.cards ?? prevPlayer?.cards,
+        value:
+          p.cards !== undefined || p.value !== null
+            ? p.value
+            : (prevPlayer?.value ?? p.value),
+      };
+    }),
+  };
 }

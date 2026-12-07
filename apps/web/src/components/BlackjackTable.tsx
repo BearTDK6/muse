@@ -15,6 +15,7 @@ import {
   hiddenCardCount,
   hiddenDealerCardCount,
   isMyBlackjackTurn,
+  mergePublicHand,
   myBlackjackPlayer,
   myBlackjackSeat,
   newBettors,
@@ -120,31 +121,6 @@ interface FeedEntry {
 interface DisconnectInfo {
   userId: string;
   graceEndsAt: string;
-}
-
-/** Merge a public hand view into the snapshot, keeping our own cards. */
-function mergePublicHand(
-  prev: BlackjackSnapshot | null,
-  hand: BlackjackHandView,
-): BlackjackHandView {
-  if (prev?.hand?.handNumber !== hand.handNumber) {
-    // A new hand: the public view is all we have until the next
-    // private snapshot arrives (the gateway sends one right after).
-    return { ...hand, players: hand.players.map((p) => ({ ...p, cards: undefined })) };
-  }
-  const prevPlayers = new Map(prev.hand.players.map((p) => [p.userId, p]));
-  return {
-    ...hand,
-    dealer: {
-      ...hand.dealer,
-      cards: hand.dealer.cards ?? prev.hand.dealer.cards,
-      upCard: hand.dealer.upCard ?? prev.hand.dealer.upCard,
-    },
-    players: hand.players.map((p) => {
-      const prevPlayer = prevPlayers.get(p.userId);
-      return { ...p, cards: p.cards ?? prevPlayer?.cards };
-    }),
-  };
 }
 
 function CardView({ card, large }: Readonly<{ card: Card; large?: boolean }>) {
