@@ -6,7 +6,7 @@ Private multiplayer Texas Hold'em tournament platform for Company A
 > Spec: [`docs/prd.md`](docs/prd.md) — Product Specification v1.0 (MVP).
 > Source issue: [#1](https://github.com/BearTDK6/muse/issues/1).
 
-## What is built so far (INIT, issue #1)
+## What is built (complete, QA-passed)
 
 - **Monorepo** (npm workspaces): `apps/web`, `apps/server`,
   `packages/poker-engine`.
@@ -14,34 +14,51 @@ Private multiplayer Texas Hold'em tournament platform for Company A
   deck with CSPRNG shuffle, 5-card / best-of-7 hand evaluation, balanced
   table seating (20 players → 4 tables of 5), blind levels, fixed ranking
   points. See [`docs/poker-engine-spec.md`](docs/poker-engine-spec.md).
-- **`apps/server`** — minimal API skeleton, currently only `GET /health`.
-  Full REST + WebSocket contract: [`docs/api-contract.md`](docs/api-contract.md).
+- **`apps/server`** — full API + realtime server: email-only auth (JWT),
+  tournaments, registrations, tables, game engine, WebSocket gateway,
+  chat, leaderboards, admin, audit. Full REST + WebSocket contract:
+  [`docs/api-contract.md`](docs/api-contract.md).
+- **`apps/web`** — Next.js client: sign-in, dashboard, tournaments +
+  waiting room, game room, leaderboard, profile, admin. See
+  [`apps/web/README.md`](apps/web/README.md).
 - **Database schema** — [`apps/server/prisma/schema.prisma`](apps/server/prisma/schema.prisma)
   (users, tournaments, tables, hands, actions, results, chat, audit).
 - **Task breakdown** — [`docs/task-breakdown.md`](docs/task-breakdown.md):
-  25 small issues (SETUP / WEB / DB / AUTH / TRN / ENG / WS / CHAT / LB /
-  ADMIN / QA) so every next step is a small, reviewable change.
+  all 31 tasks dev-done and QA-passed (plus follow-ups); `main` is the
+  finished game, not a skeleton.
+- **Tests** — `npm test` runs the whole suite (330 tests: engine +
+  server + web).
 
 ## Quickstart
 
 Requires Node.js ≥ 22 (TypeScript runs via Node type stripping, no build
-step for the engine and server skeleton).
+step for the engine and server).
 
 ```bash
-npm test            # poker-engine test suite (20 tests)
+npm ci              # install all workspaces
+npm test            # full test suite: engine + server + web (330 tests)
 npm run lint        # ESLint (JS + TS recommended sets)
 npm run typecheck   # tsc --noEmit per workspace
-npm run server      # start the API skeleton on http://localhost:3001
+npm run server      # start the API on http://localhost:3001
 curl localhost:3001/health
+npm run dev -w @company-poker-club/web   # start the web client on http://localhost:3000
 ```
+
+The web client calls the API at `NEXT_PUBLIC_API_URL` (default
+`http://localhost:3001`); set it before `next build` when the API lives
+elsewhere — it is baked into the client bundle at build time.
 
 ## Docker & CI
 
 ```bash
-docker compose up            # app on :3001 + Postgres on :5432
+docker compose up            # web on :3000 + API on :3001 + Postgres on :5432
 docker compose --profile cache up   # also starts Redis on :6379
 curl localhost:3001/health
+curl -s localhost:3000 | head -c 200
 ```
+
+To deploy on your own server (env vars, reverse proxy, first admin and
+first tournament), follow [`docs/deployment.md`](docs/deployment.md).
 
 CI (`.github/workflows/ci.yml`) runs on every PR: `npm ci`, lint,
 typecheck, tests, plus a Docker image build and a `docker compose up`
@@ -62,8 +79,8 @@ for the required environment and the pre-public checklist. In production
 
 ```text
 apps/
-  web/                 Next.js client (scaffolded by issue WEB-01)
-  server/              API + realtime server (NestJS adoption: SETUP/WS issues)
+  web/                 Next.js client (sign-in, tournaments, game room, leaderboard, admin)
+  server/              API + realtime server (plain Node + TypeScript)
     prisma/schema.prisma
 packages/
   poker-engine/        Pure-TS game engine core (tested, no dependencies)

@@ -22,12 +22,22 @@ Run from the repo root, the workspace scripts are available as
 ## Routes
 
 App shell + navigation (PRD §5.2): `/` Dashboard, `/tournaments`,
-`/game-room`, `/leaderboard`, `/profile`. Pages render honest empty
-states until their backend features land (AUTH, TRN, WS, LB tasks) —
-no fake data.
+`/game-room`, `/leaderboard`, `/profile`, `/admin`. All pages are
+data-backed: sign-in (email-only, `cpc_token` in localStorage), waiting
+rooms, live game tables over WebSocket, leaderboards, admin.
+
+## API origin
+
+The client calls the API at `NEXT_PUBLIC_API_URL` (default
+`http://localhost:3001` when unset — see every component's `API_URL`).
+It is a **build-time** variable: Next.js inlines it into the client
+bundle during `next build`, so changing it needs a rebuild. For the
+same-origin proxy setup (web + API behind one domain) set it to `''`.
+See [`docs/deployment.md`](../docs/deployment.md) for both setups.
 
 ## Docker
 
-The web app is not baked into the API Docker image yet (see `Dockerfile`).
-Baking `next build` + serving it is a follow-up once the first
-data-backed pages exist.
+The web app ships as its own image (`apps/web/Dockerfile`: `next build`
++ `next start` on :3000) and runs as the `web` service in the repo-root
+`docker-compose.yml`, next to the API image. `docker compose up` starts
+the whole stack: web + API + Postgres.

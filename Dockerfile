@@ -4,9 +4,8 @@
 # Node 24 runs the TypeScript server directly (type stripping), so the
 # runtime image needs no build step; the poker-engine workspace is copied
 # alongside the server for the `import` in later tasks (TRN/ENG).
-# The web client (apps/web) is scaffolded (WEB-01) but NOT baked into
-# this image yet — baking `next build` + serving it is a follow-up once
-# the first data-backed pages exist.
+# The web client ships as a separate image (apps/web/Dockerfile) and runs
+# as the `web` service in docker-compose.yml — see docs/deployment.md.
 
 FROM node:24-alpine AS deps
 WORKDIR /app
