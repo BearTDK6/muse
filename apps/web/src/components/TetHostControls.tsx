@@ -23,7 +23,7 @@ import {
   currentRoundMode,
   designatedTeam,
   endGame,
-  expireTimer,
+  forceExpireTimer,
   markAnswer,
   nextQuestion,
   nextRound,
@@ -58,21 +58,26 @@ export default function TetHostControls({
   const [collapsed, setCollapsed] = useState(false);
   const [betA, setBetA] = useState('');
   const [betB, setBetB] = useState('');
+  // QA TET-04 — inline two-step confirmation for the destructive
+  // actions. The interim panel used `window.confirm`, which never
+  // surfaces in automated/headless browsers (auto-dismissed → the
+  // buttons silently did nothing) and pops a native modal over the
+  // projected stage in production. A second click on the same button
+  // confirms; "Hủy" backs out.
+  const [confirming, setConfirming] = useState<'end' | 'reset' | null>(null);
   const round = currentRound(state);
   const mode = currentRoundMode(state);
   const question = getQuestion(round.id, state.questionIndex);
   const phase = state.phase;
 
   function confirmEndGame() {
-    if (window.confirm('Kết thúc trận đấu ngay bây giờ? Điểm hiện tại sẽ được giữ.')) {
-      onTransition((current, now) => endGame(current, now));
-    }
+    setConfirming(null);
+    onTransition((current, now) => endGame(current, now));
   }
 
   function confirmReset() {
-    if (window.confirm('Chơi lại từ đầu? Toàn bộ điểm sẽ bị xóa.')) {
-      onTransition((current) => resetGame(current));
-    }
+    setConfirming(null);
+    onTransition((current) => resetGame(current));
   }
 
   function applyBets() {
@@ -161,7 +166,7 @@ export default function TetHostControls({
               type="button"
               className={styles.ghostButton}
               disabled={phase !== 'timerRunning'}
-              onClick={() => onTransition((current, now) => expireTimer(current, now))}
+              onClick={() => onTransition((current, now) => forceExpireTimer(current, now))}
             >
               Hết giờ
             </button>
@@ -355,20 +360,46 @@ export default function TetHostControls({
           )}
 
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={styles.ghostButton}
-              disabled={phase === 'gameOver'}
-              onClick={confirmEndGame}
-            >
-              Kết thúc trận đấu
-            </button>
-            <button type="button" className={styles.ghostButton} onClick={confirmReset}>
-              Chơi lại từ đầu
-            </button>
-            <button type="button" className={styles.ghostButton} onClick={onLeaveStage}>
-              Về màn sẵn sàng
-            </button>
+            {confirming === null ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.ghostButton}
+                  disabled={phase === 'gameOver'}
+                  onClick={() => setConfirming('end')}
+                >
+                  Kết thúc trận đấu
+                </button>
+                <button type="button" className={styles.ghostButton} onClick={() => setConfirming('reset')}>
+                  Chơi lại từ đầu
+                </button>
+                <button type="button" className={styles.ghostButton} onClick={onLeaveStage}>
+                  Về màn sẵn sàng
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-semibold text-amber-200">
+                  {confirming === 'end'
+                    ? 'Kết thúc trận đấu ngay bây giờ? Điểm hiện tại sẽ được giữ.'
+                    : 'Chơi lại từ đầu? Toàn bộ điểm sẽ bị xóa.'}
+                </p>
+                <button
+                  type="button"
+                  className={styles.goldButton}
+                  onClick={confirming === 'end' ? confirmEndGame : confirmReset}
+                >
+                  {confirming === 'end' ? 'Xác nhận kết thúc' : 'Xác nhận chơi lại'}
+                </button>
+                <button
+                  type="button"
+                  className={styles.ghostButton}
+                  onClick={() => setConfirming(null)}
+                >
+                  Hủy
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

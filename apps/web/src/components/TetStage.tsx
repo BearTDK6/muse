@@ -17,6 +17,7 @@
 import { useEffect, useRef } from 'react';
 import {
   currentRound,
+  currentRoundMode,
   remainingMs,
   type TetGameState,
   type TetPhase,
@@ -24,6 +25,7 @@ import {
 import { getQuestion } from '../lib/tet/questions';
 import { playTetSound } from '../lib/tet/sound';
 import {
+  answeredTeams,
   confettiPieces,
   countdownSeconds,
   formatCountdown,
@@ -44,6 +46,8 @@ export interface TetStageProps {
   nowMs: number;
   soundEnabled: boolean;
   isFullscreen: boolean;
+  /** True when the last fullscreen request was refused by the browser. */
+  fullscreenError: boolean;
   onToggleSound: () => void;
   onToggleFullscreen: () => void;
 }
@@ -59,6 +63,7 @@ export default function TetStage({
   nowMs,
   soundEnabled,
   isFullscreen,
+  fullscreenError,
   onToggleSound,
   onToggleFullscreen,
 }: TetStageProps) {
@@ -67,10 +72,20 @@ export default function TetStage({
   const revealed = isAnswerRevealed(state.phase);
   const outcome = stageOutcome(state);
   const remaining = remainingMs(state.timer, nowMs);
-  const secondsLeft = countdownSeconds(remaining);
+  // QA TET-04 — once time is up the clock reads 0: the paused timer
+  // kept showing the seconds left at the moment it stopped (e.g. 13),
+  // which contradicted the "Hết giờ!" message.
+  const displayRemaining = state.phase === 'timeUp' ? 0 : remaining;
+  const displayFraction =
+    state.phase === 'timeUp' ? 0 : timerFraction(state.timer, nowMs);
+  const secondsLeft = countdownSeconds(displayRemaining);
   const lowTime =
     state.timer.running && state.phase === 'timerRunning' && secondsLeft <= 3;
   const leader = leaderName(state);
+  // QA TET-04 — in both-answer rounds, show which teams have already
+  // answered (never whether they were right — that stays hidden).
+  const mode = currentRoundMode(state);
+  const answered = answeredTeams(state);
 
   // Sound effects fire once per phase transition (correct / wrong /
   // win). The ref remembers the previous phase; the effect itself
@@ -126,6 +141,12 @@ export default function TetStage({
               Âm thanh: {soundEnabled ? 'Bật' : 'Tắt'}
             </button>
           </div>
+          {fullscreenError && (
+            <p className={styles.questionHint} role="alert">
+              Không bật được toàn màn hình trong trình duyệt này — hãy thử
+              phím F11.
+            </p>
+          )}
         </div>
       </section>
     );
@@ -189,6 +210,12 @@ export default function TetStage({
           </button>
         </div>
       </div>
+      {fullscreenError && (
+        <p className={styles.questionHint} role="alert">
+          Không bật được toàn màn hình trong trình duyệt này — hãy thử phím
+          F11.
+        </p>
+      )}
 
       <div className={styles.scoreboard}>
         <div
@@ -311,6 +338,17 @@ export default function TetStage({
               </p>
             )}
 
+            {(mode === 'bothAnswer' || mode === 'betting') &&
+              state.phase === 'timerRunning' &&
+              answered.length > 0 && (
+                <p className={styles.questionHint}>
+                  {answered
+                    .map((team) => teamDisplayName(state, team))
+                    .join(', ')}{' '}
+                  đã trả lời — chờ đội còn lại.
+                </p>
+              )}
+
             {revealed && (
               <div className={styles.reveal}>
                 <p
@@ -351,7 +389,7 @@ export default function TetStage({
             .join(' ')}
           aria-label={`Còn ${secondsLeft} giây`}
         >
-          {formatCountdown(remaining)}
+          {formatCountdown(displayRemaining)}
         </span>
         <div className={styles.timerBar} aria-hidden="true">
           <div
@@ -361,7 +399,7 @@ export default function TetStage({
             ]
               .filter(Boolean)
               .join(' ')}
-            style={{ width: `${timerFraction(state.timer, nowMs) * 100}%` }}
+            style={{ width: `${displayFraction * 100}%` }}
           />
         </div>
       </div>

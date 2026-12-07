@@ -485,6 +485,26 @@ export function expireTimer(state: TetGameState, now: number): TetGameState {
 }
 
 /**
+ * QA TET-04 — MC ends the question timer immediately (`timerRunning`
+ * -> `timeUp`). Unlike `expireTimer` (the tick path, which only fires
+ * once the deadline has passed), this is the "Hết giờ" button: it
+ * forces the expiry even with time left on the clock. Semantics match
+ * a natural expiry exactly — answers and pending scores stay as they
+ * are, so a half-answered V2/V5 question scores nothing.
+ */
+export function forceExpireTimer(
+  state: TetGameState,
+  now: number,
+): TetGameState {
+  if (state.phase !== 'timerRunning') return state;
+  return {
+    ...state,
+    timer: pauseTimer(state.timer, now),
+    phase: 'timeUp',
+  };
+}
+
+/**
  * The answering team ran out of time without answering (`answering`
  * -> `timeUp`, or back to `timerRunning` for a steal chance). The MC
  * calls this when the answering team stalls; there is no separate

@@ -88,6 +88,11 @@ export default function TetGame() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // QA TET-04 — the fullscreen request can be refused (no user
+  // gesture, embedded frame, headless browser). A silent no-op left
+  // the MC pressing a dead button, so a refusal now shows a notice
+  // on the stage instead of failing quietly.
+  const [fullscreenError, setFullscreenError] = useState(false);
 
   // 100 ms tick while the stage is open: drives the countdown and
   // expires a timer whose deadline passed (e.g. while the tab was
@@ -128,7 +133,10 @@ export default function TetGame() {
       void document.exitFullscreen().catch(() => undefined);
       return;
     }
-    void document.documentElement.requestFullscreen().catch(() => undefined);
+    void document.documentElement.requestFullscreen().then(
+      () => setFullscreenError(false),
+      () => setFullscreenError(true),
+    );
   }
 
   useEffect(() => {
@@ -389,6 +397,7 @@ export default function TetGame() {
             nowMs={nowMs}
             soundEnabled={soundEnabled}
             isFullscreen={isFullscreen}
+            fullscreenError={fullscreenError}
             onToggleSound={() => setSoundEnabled((value) => !value)}
             onToggleFullscreen={toggleFullscreen}
           />

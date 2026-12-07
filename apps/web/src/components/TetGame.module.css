@@ -72,6 +72,23 @@
   outline-offset: 2px;
 }
 
+/* QA TET-04 — a disabled button must not look clickable: the MC
+ * panel disables most buttons most of the time, and the gold style
+ * made them all look active. */
+.goldButton:disabled,
+.ghostButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.goldButton:disabled:hover {
+  filter: none;
+}
+
+.ghostButton:disabled:hover {
+  background: transparent;
+}
+
 .label {
   display: block;
   font-size: 0.875rem;

@@ -181,3 +181,15 @@ export function nextRoundName(state: TetGameState): string | null {
   const next = TET_ROUNDS[round.id];
   return next === undefined ? null : `Vòng ${next.id} — ${next.name}`;
 }
+
+/**
+ * QA TET-04 — teams that have already recorded an answer on the
+ * current question (V2/V5 both-answer rounds). The stage shows this
+ * as "đã trả lời" feedback; it never reveals *whether* the answer
+ * was correct — that stays hidden until the reveal.
+ */
+export function answeredTeams(state: TetGameState): TetTeamId[] {
+  return (['A', 'B'] as const).filter(
+    (team) => state.answers[team] !== undefined,
+  );
+}
