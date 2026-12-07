@@ -126,7 +126,7 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-04 — Sân khấu (stage UI) — Issue #82
 
-- Status: **dev-done** (2026-12-08) — dev commit `2731b79`, QA issue #88 (chờ QA).
+- Status: **qa-passed** (2026-12-08) — dev commit `2731b79`, QA issue #88 (đạt, đã đóng; QA commit `c9dd23a`).
 - Component `apps/web/src/components/TetStage.tsx` (presentational, chỉ
   đọc `TetGameState`): tên game + vòng, bảng điểm 2 đội (đội dẫn đầu
   viền vàng, đội đang trả lời viền sáng), thẻ câu hỏi theo từng loại
@@ -182,6 +182,18 @@ project riêng. Issue GitHub #79..#83.
   TET-02 đã QA): V4 chỉ đội được chỉ định mới giành quyền được
   (luân phiên A/B), và V5 điểm chỉ đến từ cược (cược 0 → 0 điểm,
   không cộng 40 điểm cơ bản).
+- QA #88 **ĐẠT** (2026-12-08 ~01:31–02:00 +07, QA commit `c9dd23a`):
+  `npm test` 563/563 (27 kiểm chứng biên mới
+  `qa-tet04-checks.test.ts`), lint 0 errors, typecheck pass,
+  `next build` pass. Chơi trọn 30 câu bằng trình duyệt thật
+  (390–100, cược V5 đúng cả cộng/trừ) + kiểm chứng lại 5 sửa chữa
+  của QA: `forceExpireTimer` cho nút "Hết giờ", hint đội đã trả lời
+  ở V2/V5 (`answeredTeams`), nút disable mờ đi, xác nhận 2 bước
+  trong panel thay `window.confirm`, thông báo khi fullscreen bị
+  từ chối, đồng hồ `timeUp` về 0. Fullscreen thật chưa xác minh
+  được (trình duyệt thử nghiệm từ chối `requestFullscreen` — đã
+  kiểm chứng bằng thông báo lỗi hiện đúng; handler gọi đúng API
+  chuẩn, cần thử lại trên trình duyệt laptop thật).
 
 ### TET-05 — Bảng điều khiển MC (host panel) — Issue #83
 

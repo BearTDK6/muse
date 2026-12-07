@@ -1834,8 +1834,8 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   lợi càng mới, thành công càng nhiều").
 
 ### TET-04 — [Muse] Sân khấu (stage UI)
-- Status: **dev-done** (2026-12-08) — Issue GitHub #82 (đã đóng);
-  QA issue #88 (chờ QA).
+- Status: **qa-passed** (2026-12-08) — Issue GitHub #82 (đã đóng);
+  QA issue #88 (đạt, đã đóng; QA commit `c9dd23a`).
 - Đã làm: component `TetStage.tsx` (tên game + vòng, bảng điểm 2 đội,
   thẻ câu hỏi theo từng loại, đồng hồ đếm ngược + thanh tiến trình,
   hiệu ứng đúng/sai, animation chuyển câu, màn tổng kết vòng, màn
@@ -1860,3 +1860,25 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   Hai quan sát của trình duyệt không phải lỗi (đúng luật TET-02 đã
   QA): V4 chỉ đội được chỉ định mới giành quyền được, và V5 điểm
   chỉ đến từ cược.
+- QA #88 **ĐẠT** (2026-12-08 ~01:31–02:00 +07, QA commit `c9dd23a`):
+  kiểm chứng độc lập trên commit dev `2731b79`: `npm test` 563/563
+  (gồm 27 kiểm chứng biên mới `qa-tet04-checks.test.ts`, giữ lại làm
+  regression), lint 0 errors (2 warning cũ), typecheck pass,
+  `next build` pass (route `/tet`). Chơi trọn 30 câu bằng trình duyệt
+  thật qua 2 lần chạy (390–100, Mâm Ngũ Quả thắng; cược V5 tính đúng
+  cả chiều cộng/trừ) + kiểm chứng lại toàn bộ 5 sửa chữa. QA sửa 5 lỗi
+  nhỏ trong cùng lần chạy: (1) nút "Hết giờ" là no-op (gọi
+  `expireTimer` vốn chỉ chạy khi deadline đã qua) → thêm
+  `forceExpireTimer`; (2) V2/V5 không hiện đội nào đã trả lời → thêm
+  hint `answeredTeams` (không lộ đúng/sai); (3) nút disable vẫn vàng
+  đậm như nút bật → style `:disabled` mờ đi; (4) `window.confirm`
+  của kết thúc/chơi lại không hiện trong trình duyệt tự động → xác
+  nhận 2 bước ngay trong panel; (5) fullscreen bị từ chối thì im lặng
+  → hiện thông báo gợi ý F11; đồng hồ `timeUp` nay về 0. Không phải
+  lỗi: đáp án tự hiện sau khi MC chấm đúng/sai là thiết kế TET-02
+  (engine chuyển sang `answerReveal`), V4 sai thì hết câu không cướp
+  lượt (luật `alternate`), gợi ý V3 là SVG nội tuyến theo đúng quyết
+  định đã ghi. Fullscreen thật vẫn chưa xác minh được: trình duyệt
+  thử nghiệm từ chối `requestFullscreen` (đã kiểm chứng: promise
+  reject → hiện đúng thông báo), handler gọi đúng API chuẩn — cần thử
+  lại một lần trên trình duyệt laptop thật của Nguyen.
