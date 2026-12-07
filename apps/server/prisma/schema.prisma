@@ -132,6 +132,7 @@ model User {
   actions      GameAction[]
   messages     ChatMessage[]
   points       UserPoints?
+  blackjackPoints UserBlackjackPoints?
   tournamentsCreated Tournament[] @relation("CreatedBy")
   blackjackTablesCreated BlackjackTable[] @relation("BlackjackCreatedBy")
   blackjackSeats BlackjackSeat[]
@@ -266,6 +267,32 @@ model UserPoints {
   totalPoints      Int    @default(0)
   top3Finishes     Int    @default(0)
   user             User   @relation(fields: [userId], references: [id])
+}
+
+// XB-07 — bảng xếp hạng xì rách riêng, tách khỏi `UserPoints` của poker
+// (điểm poker tính theo giải đấu, điểm xì rách tính theo từng ván đã
+// settle). Một row cho mỗi user từng chơi xì rách; `totalProfit` có thể
+// âm (tổng payout − bet ở vai người chơi — lợi nhuận khi làm cái KHÔNG
+// tính vào đây, giống `BlackjackPlayerStats` của XB-06; số ván làm cái
+// nằm ở `handsDealt`). `bestHand` là kết quả tốt nhất từng đạt
+// ('blackjack' | 'xi-ban' | 'five-card' | 'win'), null khi chưa từng
+// thắng. Chỉ ván SETTLED mới cộng điểm — ván đang dở không tính.
+model UserBlackjackPoints {
+  id             String  @id @default(uuid())
+  userId         String  @unique
+  totalHands     Int     @default(0)
+  totalWins      Int     @default(0)
+  totalLosses    Int     @default(0)
+  totalPushes    Int     @default(0)
+  totalProfit    Int     @default(0)
+  totalBet       Int     @default(0)
+  totalPayout    Int     @default(0)
+  blackjackCount Int     @default(0)
+  xiBanCount     Int     @default(0)
+  fiveCardCount  Int     @default(0)
+  handsDealt     Int     @default(0)
+  bestHand       String?
+  user           User    @relation(fields: [userId], references: [id])
 }
 
 model BlindLevel {

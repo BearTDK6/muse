@@ -176,6 +176,96 @@ export function isBlackjackWinOutcome(outcome: string): boolean {
   return (BLACKJACK_WIN_OUTCOMES as readonly string[]).includes(outcome);
 }
 
+/**
+ * XB-07 — one row of the separate blackjack leaderboard
+ * (`UserBlackjackPoints`, not poker `UserPoints`). Counts settled
+ * hands only, in the player role — the dealer's net never lands in
+ * `totalProfit` (same rule as XB-06 `BlackjackPlayerStats`); dealing
+ * is tracked separately in `handsDealt`. `bestHand` is the best
+ * outcome the player ever reached ('blackjack' | 'xi-ban' |
+ * 'five-card' | 'win'), null before their first win.
+ */
+export interface UserBlackjackPointsRecord {
+  userId: string;
+  totalHands: number;
+  totalWins: number;
+  totalLosses: number;
+  totalPushes: number;
+  totalProfit: number;
+  totalBet: number;
+  totalPayout: number;
+  blackjackCount: number;
+  xiBanCount: number;
+  fiveCardCount: number;
+  handsDealt: number;
+  bestHand: string | null;
+}
+
+export function zeroBlackjackPoints(userId: string): UserBlackjackPointsRecord {
+  return {
+    userId,
+    totalHands: 0,
+    totalWins: 0,
+    totalLosses: 0,
+    totalPushes: 0,
+    totalProfit: 0,
+    totalBet: 0,
+    totalPayout: 0,
+    blackjackCount: 0,
+    xiBanCount: 0,
+    fiveCardCount: 0,
+    handsDealt: 0,
+    bestHand: null,
+  };
+}
+
+/** Best-hand ranking for XB-07 `bestHand` (xì dách > xì bàn > ngũ linh > thắng thường). */
+const BLACKJACK_BEST_HAND_RANK: Record<string, number> = {
+  blackjack: 4,
+  'xi-ban': 3,
+  'five-card': 2,
+  win: 1,
+};
+
+export function betterBlackjackBestHand(
+  current: string | null,
+  candidate: string | null,
+): string | null {
+  if (candidate === null) return current;
+  if (current === null) return candidate;
+  return (BLACKJACK_BEST_HAND_RANK[candidate] ?? 0) > (BLACKJACK_BEST_HAND_RANK[current] ?? 0)
+    ? candidate
+    : current;
+}
+
+/**
+ * XB-07 — fold one settled hand (player role) into a points row.
+ * Pure, shared by the in-memory store; the Prisma store applies the
+ * same deltas with `increment` in its settle transaction.
+ */
+export function applyBlackjackPointsDelta(
+  previous: UserBlackjackPointsRecord,
+  input: { outcome: BlackjackSettleOutcome; bet: number; payout: number },
+): UserBlackjackPointsRecord {
+  const win = isBlackjackWinOutcome(input.outcome);
+  return {
+    ...previous,
+    totalHands: previous.totalHands + 1,
+    totalWins: previous.totalWins + (win ? 1 : 0),
+    totalLosses: previous.totalLosses + (input.outcome === 'lose' ? 1 : 0),
+    totalPushes: previous.totalPushes + (input.outcome === 'push' ? 1 : 0),
+    totalProfit: previous.totalProfit + (input.payout - input.bet),
+    totalBet: previous.totalBet + input.bet,
+    totalPayout: previous.totalPayout + input.payout,
+    blackjackCount: previous.blackjackCount + (input.outcome === 'blackjack' ? 1 : 0),
+    xiBanCount: previous.xiBanCount + (input.outcome === 'xi-ban' ? 1 : 0),
+    fiveCardCount: previous.fiveCardCount + (input.outcome === 'five-card' ? 1 : 0),
+    bestHand: win
+      ? betterBlackjackBestHand(previous.bestHand, input.outcome)
+      : previous.bestHand,
+  };
+}
+
 export interface BlackjackBetRecord {
   handId: string;
   handNumber: number;
@@ -550,6 +640,19 @@ export interface BlackjackTableStore {
    * stats cover that table only; without it, every table.
    */
   playerStats(userId: string, tableId?: string): Promise<BlackjackPlayerStats>;
+  /**
+   * XB-07 — one player's persisted leaderboard row
+   * (`UserBlackjackPoints`), or null when they never played a settled
+   * hand. Updated by `settle` only — a hand still in play contributes
+   * nothing, and a re-settle adds nothing (idempotent).
+   */
+  getUserBlackjackPoints(userId: string): Promise<UserBlackjackPointsRecord | null>;
+  /**
+   * XB-07 — the whole blackjack leaderboard, best first: total profit
+   * desc, then total wins desc (ties break by user id, deterministic).
+   * Only players with a points row appear.
+   */
+  listBlackjackLeaderboard(): Promise<UserBlackjackPointsRecord[]>;
 }
 
 export interface BlackjackOpenHand {
@@ -631,6 +734,12 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
     string,
     Array<{ userId: string; actionType: string; amount: number; sequence: number; createdAt: Date }>
   >();
+  /**
+   * XB-07 — persisted leaderboard rows, mirroring `UserBlackjackPoints`.
+   * Updated only by `settle` (settled hands only; a re-settle returns
+   * early, so nothing is counted twice).
+   */
+  private blackjackPoints = new Map<string, UserBlackjackPointsRecord>();
   private wallets: {
     walletBalance(userId: string): Promise<number | null>;
     adjustWallet(userId: string, delta: number): Promise<number | null>;
@@ -919,7 +1028,29 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
       const actions = this.handActions.get(handId) ?? [];
       actions.push({ userId: result.userId, actionType: 'SETTLE', amount: result.payout, sequence, createdAt: new Date() });
       this.handActions.set(handId, actions);
+      // XB-07 — fold the settled hand into the leaderboard row. The
+      // bet is what the player staked (held in `handBets` since XB-03),
+      // so profit is payout − bet, in the player role only.
+      const betRecord = this.handBets.get(handId)?.get(result.userId);
+      const previous =
+        this.blackjackPoints.get(result.userId) ?? zeroBlackjackPoints(result.userId);
+      this.blackjackPoints.set(
+        result.userId,
+        applyBlackjackPointsDelta(previous, {
+          outcome: result.outcome,
+          bet: betRecord?.bet ?? 0,
+          payout: result.payout,
+        }),
+      );
     }
+    // XB-07 — dealing counts too, but only as `handsDealt`: the
+    // dealer's net never enters `totalProfit` (see the record doc).
+    const dealerPoints =
+      this.blackjackPoints.get(hand.dealerUserId) ?? zeroBlackjackPoints(hand.dealerUserId);
+    this.blackjackPoints.set(hand.dealerUserId, {
+      ...dealerPoints,
+      handsDealt: dealerPoints.handsDealt + 1,
+    });
     const dealerSeat = this.activeSeat(table, hand.dealerUserId);
     if (dealerSeat) {
       // Dealer floor: players are always paid in full; the dealer
@@ -1031,5 +1162,21 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
       }
     }
     return stats;
+  }
+
+  async getUserBlackjackPoints(userId: string): Promise<UserBlackjackPointsRecord | null> {
+    const row = this.blackjackPoints.get(userId);
+    return row ? { ...row } : null;
+  }
+
+  async listBlackjackLeaderboard(): Promise<UserBlackjackPointsRecord[]> {
+    return [...this.blackjackPoints.values()]
+      .map((row) => ({ ...row }))
+      .sort(
+        (a, b) =>
+          b.totalProfit - a.totalProfit ||
+          b.totalWins - a.totalWins ||
+          a.userId.localeCompare(b.userId),
+      );
   }
 }

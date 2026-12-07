@@ -1845,6 +1845,41 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   idempotent đã có, nhưng restart-recovery là việc riêng, chưa thuộc
   scope XB-06.
 
+### XB-07 — [Muse] Bảng xếp hạng xì rách riêng
+- Status: **dev-done** (2026-12-08) — Issue GitHub #72; QA issue pending.
+- Đã làm: model `UserBlackjackPoints` (migration
+  `20261208060000_xb07_blackjack_points`); store thêm
+  `getUserBlackjackPoints` / `listBlackjackLeaderboard` (cả in-memory
+  + Prisma; settle cộng điểm trong cùng transaction, re-settle không
+  cộng trùng, ván mở không tính; lợi nhuận làm cái không tính vào
+  `totalProfit`, chỉ `handsDealt` — giống stats XB-06); route mới
+  `GET /api/blackjack/leaderboard` (xếp profit desc rồi wins desc,
+  `?department=` như board poker) + `GET /api/blackjack/me/points`
+  (chưa chơi ván nào trả row 0, không 404); aggregation
+  `blackjackLeaderboard` trong `results.ts`; web: tab "Blackjack"
+  trong `LeaderboardBoard` + mục "Blackjack" trong `ProfileView`;
+  test mới `blackjack-07.test.ts` (2 test) +
+  `blackjack-leaderboard.test.ts` (web).
+- Kiểm chứng dev: `npm test` 657/657 (gồm 2 test mới `blackjack-07.test.ts`
+  + 1 test web `blackjack-leaderboard.test.ts`); lint 0 errors (3 warning
+  `<img>` — 2 cũ + 1 mới ở bảng leaderboard, cùng pattern có sẵn);
+  typecheck pass; `next build` pass. Migration + Prisma settle đã kiểm
+  chứng trên scratch DB Postgres thật (migrate deploy OK, settle ghi
+  đúng row điểm, re-settle không cộng trùng; DB scratch đã xóa).
+- Kiểm chứng live bằng trình duyệt thật (bàn "XB-07 Live", nguyen +
+  alice + bob, 2 ván cược 100): tab "Blackjack" trong leaderboard hiện
+  đúng hạng (Bob 1: 2 ván 1/1/0 lời +0, best hand "Win"; Alice + Nguyen
+  0 ván, mỗi người làm cái 1 ván → "Dealt" 1, profit 0); mục
+  "Blackjack" trong profile của nguyen hiện đúng (0 ván, làm cái 1,
+  best hand "—"); các tab poker không lẫn số xì rách; bảo toàn chip
+  30.000. Lưu ý: phiên đăng nhập dùng chung giữa các tab trình duyệt
+  (test artifact đã biết từ XB-06 — cược ở tab Nguyen bị ghi thành
+  cược của Bob, ghế hiện "Seat ?") nên chỉ Bob chơi được 2 ván với tư
+  cách người chơi; nút "Deal the hand" vẫn hiện cả với người không
+  phải nhà cái (hành vi XB-05 có sẵn, ngoài scope XB-07); lợi nhuận
+  khi làm cái không tính vào Profit là đúng thiết kế (giống stats
+  XB-06). Dữ liệu test đã dọn (0 bàn, 0 ván, 0 điểm, 4 ví về 10.000).
+
 ## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
 
 Nguyen chốt 2026-12-07 ~22:22 +07: thêm gameshow "Vua Tiếng Việt – Đại

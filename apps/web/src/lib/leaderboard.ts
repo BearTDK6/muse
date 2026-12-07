@@ -23,7 +23,49 @@ export interface LeaderboardEntry {
   bestRank: number | null;
 }
 
-export type LeaderboardTab = 'tournament' | 'monthly' | 'all-time';
+/**
+ * XB-07 — one row of the separate blackjack board
+ * (`GET /api/blackjack/leaderboard`): settled hands only, ranked by
+ * total profit desc then total wins desc. Poker points never appear
+ * here, and blackjack profit never appears on the poker board.
+ */
+export interface BlackjackLeaderboardEntry {
+  rank: number;
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  department: string | null;
+  totalHands: number;
+  totalWins: number;
+  totalLosses: number;
+  totalPushes: number;
+  totalProfit: number;
+  totalBet: number;
+  totalPayout: number;
+  blackjackCount: number;
+  xiBanCount: number;
+  fiveCardCount: number;
+  handsDealt: number;
+  bestHand: string | null;
+}
+
+/** Human label for a `bestHand` value (`'blackjack'` → "Blackjack"). */
+export function formatBlackjackBestHand(bestHand: string | null): string {
+  switch (bestHand) {
+    case 'blackjack':
+      return 'Blackjack';
+    case 'xi-ban':
+      return 'Xì bàn';
+    case 'five-card':
+      return 'Ngũ linh';
+    case 'win':
+      return 'Win';
+    default:
+      return '—';
+  }
+}
+
+export type LeaderboardTab = 'tournament' | 'monthly' | 'all-time' | 'blackjack';
 
 /**
  * Display name, same rule as the server's `chatDisplayName`:

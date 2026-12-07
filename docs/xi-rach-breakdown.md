@@ -140,12 +140,29 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   `next build` pass.
 
 ### XB-07 — Bảng xếp hạng xì rách riêng — Issue #72
-- Status: todo.
+- Status: **dev-done** (2026-12-08) — QA issue pending.
 - Model `UserBlackjackPoints` (userId, totalHands, totalWins,
-  totalProfit, bestHand...) + tính điểm riêng, không trộn với
-  `UserPoints`. Trang leaderboard xì rách + mục xì rách trong profile;
-  xếp theo tổng lời (profit) rồi số ván thắng. Điểm chỉ tính từ ván đã
-  settle xong.
+  totalLosses, totalPushes, totalProfit, totalBet, totalPayout,
+  blackjackCount, xiBanCount, fiveCardCount, handsDealt, bestHand) +
+  tính điểm riêng, không trộn với `UserPoints`. Trang leaderboard xì
+  rách + mục xì rách trong profile; xếp theo tổng lời (profit) rồi số
+  ván thắng. Điểm chỉ tính từ ván đã settle xong.
+- Dev 2026-12-08: migration `20261208060000_xb07_blackjack_points`;
+  store thêm `getUserBlackjackPoints` / `listBlackjackLeaderboard`
+  (cả in-memory + Prisma; settle cộng điểm trong cùng transaction,
+  re-settle không cộng trùng, ván mở không tính; lợi nhuận làm cái
+  không tính vào `totalProfit`, chỉ `handsDealt` — giống stats XB-06);
+  route mới `GET /api/blackjack/leaderboard` (xếp profit desc rồi
+  wins desc, `?department=` như board poker) +
+  `GET /api/blackjack/me/points` (chưa chơi ván nào trả row 0, không
+  404); aggregation `blackjackLeaderboard` trong `results.ts`; web:
+  tab "Blackjack" trong `LeaderboardBoard` (bảng riêng: Profit/Hands/
+  Wins/Losses/Pushes/Blackjack/Xì bàn/Ngũ linh/Dealt/Best hand) +
+  mục "Blackjack" trong `ProfileView` (kèm link sang leaderboard);
+  lib `formatBlackjackBestHand`; test mới `blackjack-07.test.ts`
+  (2 test: điểm cộng đúng qua 2 ván settle + ván mở không tính +
+  re-settle không trùng + leaderboard đúng thứ hạng qua HTTP;
+  `bestHand` chỉ đi lên) + `blackjack-leaderboard.test.ts` (web).
 
 ### XB-08 — Chat trong bàn + admin xì rách — Issue #73
 - Status: todo.

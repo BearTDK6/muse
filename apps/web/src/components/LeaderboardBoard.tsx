@@ -5,7 +5,9 @@ import {
   currentMonthKey,
   departmentsOf,
   filterByDepartment,
+  formatBlackjackBestHand,
   isMonthKey,
+  type BlackjackLeaderboardEntry,
   type LeaderboardEntry,
   type LeaderboardTab,
 } from '../lib/leaderboard';
@@ -21,7 +23,10 @@ import {
  * tournament's final standings (`GET
  * /api/tournaments/:id/leaderboard`). A tournament that has not finished
  * yet has no recorded results, so the tab says so instead of showing a
- * live chip table as if it were final.
+ * live chip table as if it were final. XB-07 adds a fourth tab,
+ * Blackjack (`GET /api/blackjack/leaderboard`): the separate xì rách
+ * board, ranked by total profit then wins — poker points never appear
+ * there, and blackjack profit never appears on the poker tabs.
  *
  * Auth is the JWT from AUTH-01, read from `localStorage` (`cpc_token`).
  * Sign-in lives on the dashboard (WEB-02); without a token the page
@@ -52,8 +57,15 @@ interface GlobalBoard {
   entries: LeaderboardEntry[];
 }
 
+/** XB-07 — the separate blackjack board (`GET /api/blackjack/leaderboard`). */
+interface BlackjackBoard {
+  department: string | null;
+  departments: string[];
+  entries: BlackjackLeaderboardEntry[];
+}
+
 type BoardResult =
-  | { status: 'ok'; board: TournamentBoard | GlobalBoard; meId: string | null }
+  | { status: 'ok'; board: TournamentBoard | GlobalBoard | BlackjackBoard; meId: string | null }
   | { status: 'unauthorized' };
 
 async function fetchBoard(
@@ -64,7 +76,11 @@ async function fetchBoard(
   const path =
     tab === 'tournament'
       ? `/api/tournaments/${options.tournamentId}/leaderboard`
-      : `/api/leaderboard/global${tab === 'monthly' ? `?month=${encodeURIComponent(options.month)}` : ''}${
+      : tab === 'blackjack'
+        ? `/api/blackjack/leaderboard${
+            options.department ? `?department=${encodeURIComponent(options.department)}` : ''
+          }`
+        : `/api/leaderboard/global${tab === 'monthly' ? `?month=${encodeURIComponent(options.month)}` : ''}${
           options.department
             ? `${tab === 'monthly' ? '&' : '?'}department=${encodeURIComponent(options.department)}`
             : ''
@@ -86,7 +102,7 @@ async function fetchBoard(
           : 'Could not load the leaderboard',
     );
   }
-  const board = (await boardRes.json()) as TournamentBoard | GlobalBoard;
+  const board = (await boardRes.json()) as TournamentBoard | GlobalBoard | BlackjackBoard;
   const meId = meRes.ok ? ((await meRes.json()) as { id: string }).id : null;
   return { status: 'ok', board, meId };
 }
@@ -105,6 +121,7 @@ const TAB_LABELS: Record<LeaderboardTab, string> = {
   tournament: 'Current Tournament',
   monthly: 'Monthly Ranking',
   'all-time': 'All Time Ranking',
+  blackjack: 'Blackjack',
 };
 
 export default function LeaderboardBoard() {
@@ -113,7 +130,7 @@ export default function LeaderboardBoard() {
   const [selectedTournamentId, setSelectedTournamentId] = useState<string | null>(null);
   const [month, setMonth] = useState(() => currentMonthKey());
   const [department, setDepartment] = useState<string | null>(null);
-  const [board, setBoard] = useState<TournamentBoard | GlobalBoard | null>(null);
+  const [board, setBoard] = useState<TournamentBoard | GlobalBoard | BlackjackBoard | null>(null);
   const [myId, setMyId] = useState<string | null>(null);
   // `null` = not known yet (first render / loading); `false` = no usable token.
   const [hasToken, setHasToken] = useState<boolean | null>(null);
@@ -266,12 +283,13 @@ export default function LeaderboardBoard() {
   }
 
   const isTournamentBoard = board !== null && 'tournament' in board;
+  const isBlackjackBoard = tab === 'blackjack';
   const departmentOptions =
     board === null
       ? []
       : isTournamentBoard
         ? departmentsOf(board.entries)
-        : (board as GlobalBoard).departments;
+        : (board as GlobalBoard | BlackjackBoard).departments;
   // The tournament tab filters client-side (its list is already fetched
   // in full); the global boards filter server-side via `?department=`.
   const entries =
@@ -384,10 +402,83 @@ export default function LeaderboardBoard() {
             ? 'No tournaments yet — the board fills up once a tournament finishes.'
             : isTournamentBoard && !(board as TournamentBoard).completed
               ? 'This tournament hasn’t finished yet — results appear here once it completes.'
-              : department !== null
-                ? 'Nobody in this department has points on this board yet.'
-                : 'No points awarded yet. Tournament, monthly and all-time standings appear here once tournaments finish.'}
+              : tab === 'blackjack'
+                ? 'No blackjack hands settled yet — play a few hands and the board fills up.'
+                : department !== null
+                  ? 'Nobody in this department has points on this board yet.'
+                  : 'No points awarded yet. Tournament, monthly and all-time standings appear here once tournaments finish.'}
         </p>
+      ) : isBlackjackBoard ? (
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-border bg-surface text-text-muted">
+                <th className="px-3 py-2 font-medium">Rank</th>
+                <th className="px-3 py-2 font-medium">Player</th>
+                <th className="px-3 py-2 font-medium">Department</th>
+                <th className="tabular px-3 py-2 font-medium">Profit</th>
+                <th className="tabular px-3 py-2 font-medium">Hands</th>
+                <th className="tabular px-3 py-2 font-medium">Wins</th>
+                <th className="tabular px-3 py-2 font-medium">Losses</th>
+                <th className="tabular px-3 py-2 font-medium">Pushes</th>
+                <th className="tabular px-3 py-2 font-medium">Blackjack</th>
+                <th className="tabular px-3 py-2 font-medium">Xì bàn</th>
+                <th className="tabular px-3 py-2 font-medium">Ngũ linh</th>
+                <th className="tabular px-3 py-2 font-medium">Dealt</th>
+                <th className="px-3 py-2 font-medium">Best hand</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(entries as BlackjackLeaderboardEntry[]).map((entry) => (
+                <tr
+                  key={entry.userId}
+                  className={`border-b border-border last:border-b-0 ${entry.userId === myId ? 'bg-surface-raised font-medium' : ''}`}
+                >
+                  <td className="tabular px-3 py-2">{entry.rank}</td>
+                  <td className="px-3 py-2">
+                    <span className="flex items-center gap-2">
+                      {entry.avatarUrl ? (
+                        <img
+                          src={entry.avatarUrl}
+                          alt=""
+                          className="h-6 w-6 shrink-0 rounded-full object-cover"
+                        />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-raised text-xs font-semibold"
+                        >
+                          {entry.displayName.charAt(0).toUpperCase()}
+                        </span>
+                      )}
+                      <span>
+                        {entry.displayName}
+                        {entry.userId === myId && (
+                          <span className="ml-2 rounded-full bg-primary/20 px-2 py-0.5 text-xs font-medium text-primary-hover">
+                            You
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 text-text-muted">{entry.department ?? '—'}</td>
+                  <td className="tabular px-3 py-2 font-semibold">
+                    {entry.totalProfit > 0 ? `+${entry.totalProfit}` : entry.totalProfit}
+                  </td>
+                  <td className="tabular px-3 py-2">{entry.totalHands}</td>
+                  <td className="tabular px-3 py-2">{entry.totalWins}</td>
+                  <td className="tabular px-3 py-2">{entry.totalLosses}</td>
+                  <td className="tabular px-3 py-2">{entry.totalPushes}</td>
+                  <td className="tabular px-3 py-2">{entry.blackjackCount}</td>
+                  <td className="tabular px-3 py-2">{entry.xiBanCount}</td>
+                  <td className="tabular px-3 py-2">{entry.fiveCardCount}</td>
+                  <td className="tabular px-3 py-2">{entry.handsDealt}</td>
+                  <td className="px-3 py-2">{formatBlackjackBestHand(entry.bestHand)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border">
           <table className="w-full text-left text-sm">
@@ -404,7 +495,7 @@ export default function LeaderboardBoard() {
               </tr>
             </thead>
             <tbody>
-              {entries.map((entry) => (
+              {(entries as LeaderboardEntry[]).map((entry) => (
                 <tr
                   key={entry.userId}
                   className={`border-b border-border last:border-b-0 ${entry.userId === myId ? 'bg-surface-raised font-medium' : ''}`}

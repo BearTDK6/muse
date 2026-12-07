@@ -20,6 +20,49 @@ type ProfileResult =
   | { status: 'unauthorized' }
   | { status: 'error'; message: string };
 
+/** XB-07 — the caller's own blackjack leaderboard row (`GET /api/blackjack/me/points`). */
+interface BlackjackPoints {
+  totalHands: number;
+  totalWins: number;
+  totalLosses: number;
+  totalPushes: number;
+  totalProfit: number;
+  totalBet: number;
+  totalPayout: number;
+  blackjackCount: number;
+  xiBanCount: number;
+  fiveCardCount: number;
+  handsDealt: number;
+  bestHand: string | null;
+}
+
+async function fetchBlackjackPoints(token: string): Promise<BlackjackPoints | null> {
+  try {
+    const res = await fetch(`${API_URL}/api/blackjack/me/points`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as BlackjackPoints;
+  } catch {
+    return null;
+  }
+}
+
+function formatBestHand(bestHand: string | null): string {
+  switch (bestHand) {
+    case 'blackjack':
+      return 'Blackjack';
+    case 'xi-ban':
+      return 'Xì bàn';
+    case 'five-card':
+      return 'Ngũ linh';
+    case 'win':
+      return 'Win';
+    default:
+      return '—';
+  }
+}
+
 async function fetchMe(token: string): Promise<ProfileResult> {
   let res: Response;
   try {
@@ -48,6 +91,7 @@ export default function ProfileView() {
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [blackjackPoints, setBlackjackPoints] = useState<BlackjackPoints | null>(null);
 
   useEffect(() => {
     const token = window.localStorage.getItem(TOKEN_KEY);
@@ -69,6 +113,11 @@ export default function ProfileView() {
       setNickname(result.me.nickname ?? '');
       setDepartment(result.me.department ?? '');
       setState({ phase: 'ready', me: result.me });
+      // XB-07 — the caller's blackjack row loads alongside the profile;
+      // a failed fetch just hides the section instead of breaking the page.
+      void fetchBlackjackPoints(token).then((points) => {
+        if (points !== null) setBlackjackPoints(points);
+      });
     });
   }, []);
 
@@ -171,6 +220,60 @@ export default function ProfileView() {
           </div>
         </dl>
       </section>
+
+      {blackjackPoints !== null && (
+        <section className="rounded-lg border border-border bg-surface p-5">
+          <h2 className="mb-1 text-base font-semibold">Blackjack</h2>
+          <p className="mb-3 text-sm text-text-muted">
+            Your xì rách record from settled hands — separate from poker points.{' '}
+            <Link href="/leaderboard" className="font-medium text-primary-hover hover:underline">
+              See the blackjack leaderboard →
+            </Link>
+          </p>
+          {blackjackPoints.totalHands === 0 && blackjackPoints.handsDealt === 0 ? (
+            <p className="text-sm text-text-muted">
+              No settled hands yet — play a few hands and your record appears here.
+            </p>
+          ) : (
+            <dl className="grid gap-3 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-xs text-text-muted">Hands played</dt>
+                <dd className="mt-0.5 font-semibold">{blackjackPoints.totalHands}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Wins / Losses / Pushes</dt>
+                <dd className="mt-0.5 font-semibold">
+                  {blackjackPoints.totalWins} / {blackjackPoints.totalLosses} /{' '}
+                  {blackjackPoints.totalPushes}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Total profit</dt>
+                <dd className="mt-0.5 font-semibold">
+                  {blackjackPoints.totalProfit > 0
+                    ? `+${blackjackPoints.totalProfit}`
+                    : blackjackPoints.totalProfit}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Blackjack / Xì bàn / Ngũ linh</dt>
+                <dd className="mt-0.5 font-semibold">
+                  {blackjackPoints.blackjackCount} / {blackjackPoints.xiBanCount} /{' '}
+                  {blackjackPoints.fiveCardCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Hands dealt</dt>
+                <dd className="mt-0.5 font-semibold">{blackjackPoints.handsDealt}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Best hand</dt>
+                <dd className="mt-0.5 font-semibold">{formatBestHand(blackjackPoints.bestHand)}</dd>
+              </div>
+            </dl>
+          )}
+        </section>
+      )}
 
       <section className="rounded-lg border border-border bg-surface p-5">
         <h2 className="mb-3 text-base font-semibold">Edit profile</h2>

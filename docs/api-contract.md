@@ -559,6 +559,32 @@ linh / normal wins; the dealer never bets, so hands they dealt are
 `handsDealt`, not `handsPlayed`. `?tableId=` scopes the stats to one
 table (unknown table → 404).
 
+**XB-07 implemented (2026-12-08):** the separate blackjack leaderboard
+(`UserBlackjackPoints`, migration `20261208060000_xb07_blackjack_points`),
+never mixed with poker `UserPoints`. A settle folds each settled hand
+into the row in the same transaction (Prisma) or the same synchronous
+block (in-memory): `totalHands` / wins / losses / pushes, `totalProfit`
+= payout − bet in the player role only (the dealer net never enters
+`totalProfit` — same rule as XB-06 stats), `totalBet` / `totalPayout`,
+special counts, `handsDealt` +1 for the dealer, and `bestHand` (best
+outcome ever: xì dách > xì bàn > ngũ linh > thắng thường). Re-settling
+adds nothing (idempotent); an open hand adds nothing.
+
+**`GET /api/blackjack/leaderboard`** — the blackjack board, ranked by
+total profit desc then total wins desc: 200 `{ "department",
+"departments", "entries": [{ "rank", "userId", "displayName",
+"avatarUrl", "department", "totalHands", "totalWins", "totalLosses",
+"totalPushes", "totalProfit", "totalBet", "totalPayout",
+"blackjackCount", "xiBanCount", "fiveCardCount", "handsDealt",
+"bestHand" }] }`. `?department=X` filters (case-insensitive exact
+match, like the global poker board). Any authenticated user; no token
+→ 401. The leaderboard page shows it as a fourth tab ("Blackjack").
+
+**`GET /api/blackjack/me/points`** — the caller's own leaderboard row
+(`UserBlackjackPoints` fields, no `rank`). A player with no settled
+hand yet gets a zero row, not a 404, so the profile's Blackjack section
+renders without a special case. Any authenticated user; no token → 401.
+
 ## 2. WebSocket events (Socket.IO)
 
 **WS-01 implemented (2026-12-05):** the Socket.IO gateway runs on the

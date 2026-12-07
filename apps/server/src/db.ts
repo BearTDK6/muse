@@ -16,6 +16,7 @@ import type {
   BlackjackTopUpResult,
 } from './blackjack.ts';
 import {
+  betterBlackjackBestHand,
   isBlackjackWinOutcome,
   nextDealerSeatNumber,
   nextFreeSeatNumber,
@@ -27,6 +28,7 @@ import {
   type BlackjackSeatRecord,
   type BlackjackTableCreateInput,
   type BlackjackTableStore,
+  type UserBlackjackPointsRecord,
 } from './blackjack.ts';
 import { handValue, type BlackjackSettleOutcome } from './blackjack-engine.ts';
 import type {
@@ -1121,6 +1123,70 @@ export class PrismaBlackjackTableStore implements BlackjackTableStore {
         where: { id: handId },
         data: { dealerCards: cardsToJson(input.dealerCards), status: 'SETTLED', completedAt: new Date() },
       });
+      // XB-07 — fold the settled hand into `UserBlackjackPoints`, in
+      // the same transaction as the settle: a crash can never leave a
+      // settled hand without points, and the idempotent early return
+      // above means a re-settle adds nothing twice. The bet is what
+      // the player staked (`BlackjackHandPlayer.bet`); profit is
+      // payout − bet, player role only — the dealer net never enters
+      // `totalProfit` (same rule as XB-06 stats).
+      const settledPlayers = await tx.blackjackHandPlayer.findMany({ where: { handId } });
+      const betByUser = new Map(settledPlayers.map((row) => [row.userId, Number(row.bet)]));
+      for (const result of input.players) {
+        const bet = betByUser.get(result.userId) ?? 0;
+        const win = isBlackjackWinOutcome(result.outcome);
+        await tx.userBlackjackPoints.upsert({
+          where: { userId: result.userId },
+          create: {
+            userId: result.userId,
+            totalHands: 1,
+            totalWins: win ? 1 : 0,
+            totalLosses: result.outcome === 'lose' ? 1 : 0,
+            totalPushes: result.outcome === 'push' ? 1 : 0,
+            totalProfit: result.payout - bet,
+            totalBet: bet,
+            totalPayout: result.payout,
+            blackjackCount: result.outcome === 'blackjack' ? 1 : 0,
+            xiBanCount: result.outcome === 'xi-ban' ? 1 : 0,
+            fiveCardCount: result.outcome === 'five-card' ? 1 : 0,
+            bestHand: win ? result.outcome : null,
+          },
+          update: {
+            totalHands: { increment: 1 },
+            totalWins: { increment: win ? 1 : 0 },
+            totalLosses: { increment: result.outcome === 'lose' ? 1 : 0 },
+            totalPushes: { increment: result.outcome === 'push' ? 1 : 0 },
+            totalProfit: { increment: result.payout - bet },
+            totalBet: { increment: bet },
+            totalPayout: { increment: result.payout },
+            blackjackCount: { increment: result.outcome === 'blackjack' ? 1 : 0 },
+            xiBanCount: { increment: result.outcome === 'xi-ban' ? 1 : 0 },
+            fiveCardCount: { increment: result.outcome === 'five-card' ? 1 : 0 },
+          },
+        });
+        // `bestHand` only moves up the ranking (xì dách > xì bàn >
+        // ngũ linh > thắng thường); a plain `increment` cannot express
+        // that, so read-then-write inside the same transaction.
+        if (win) {
+          const current = await tx.userBlackjackPoints.findUnique({
+            where: { userId: result.userId },
+            select: { bestHand: true },
+          });
+          const best = betterBlackjackBestHand(current?.bestHand ?? null, result.outcome);
+          if (best !== current?.bestHand) {
+            await tx.userBlackjackPoints.update({
+              where: { userId: result.userId },
+              data: { bestHand: best },
+            });
+          }
+        }
+      }
+      // Dealing counts as `handsDealt` only — never as profit.
+      await tx.userBlackjackPoints.upsert({
+        where: { userId: hand.dealerUserId },
+        create: { userId: hand.dealerUserId, handsDealt: 1 },
+        update: { handsDealt: { increment: 1 } },
+      });
       const updated = await tx.blackjackTable.update({
         where: { id: tableId },
         data: { status: 'OPEN' },
@@ -1224,6 +1290,52 @@ export class PrismaBlackjackTableStore implements BlackjackTableStore {
     }
     return stats;
   }
+
+  async getUserBlackjackPoints(userId: string): Promise<UserBlackjackPointsRecord | null> {
+    const row = await this.db.userBlackjackPoints.findUnique({ where: { userId } });
+    return row ? toUserBlackjackPointsRecord(row) : null;
+  }
+
+  async listBlackjackLeaderboard(): Promise<UserBlackjackPointsRecord[]> {
+    const rows = await this.db.userBlackjackPoints.findMany({
+      orderBy: [{ totalProfit: 'desc' }, { totalWins: 'desc' }, { userId: 'asc' }],
+    });
+    return rows.map(toUserBlackjackPointsRecord);
+  }
+}
+
+type UserBlackjackPointsRow = {
+  userId: string;
+  totalHands: number;
+  totalWins: number;
+  totalLosses: number;
+  totalPushes: number;
+  totalProfit: number;
+  totalBet: number;
+  totalPayout: number;
+  blackjackCount: number;
+  xiBanCount: number;
+  fiveCardCount: number;
+  handsDealt: number;
+  bestHand: string | null;
+};
+
+function toUserBlackjackPointsRecord(row: UserBlackjackPointsRow): UserBlackjackPointsRecord {
+  return {
+    userId: row.userId,
+    totalHands: row.totalHands,
+    totalWins: row.totalWins,
+    totalLosses: row.totalLosses,
+    totalPushes: row.totalPushes,
+    totalProfit: row.totalProfit,
+    totalBet: row.totalBet,
+    totalPayout: row.totalPayout,
+    blackjackCount: row.blackjackCount,
+    xiBanCount: row.xiBanCount,
+    fiveCardCount: row.fiveCardCount,
+    handsDealt: row.handsDealt,
+    bestHand: row.bestHand,
+  };
 }
 
 type BlackjackTableRow = {

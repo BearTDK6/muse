@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { pointsForRank } from '@company-poker-club/poker-engine';
+import type { UserBlackjackPointsRecord } from './blackjack.ts';
 import { chatDisplayName } from './chat.ts';
 
 /**
@@ -435,5 +436,74 @@ export function tournamentLeaderboard(
       return entry;
     });
   entries.sort((a, b) => a.rank - b.rank);
+  return entries;
+}
+
+/**
+ * XB-07 — the separate blackjack leaderboard: one entry per
+ * `UserBlackjackPoints` row (settled hands only, player role for
+ * profit — see `UserBlackjackPointsRecord`). Ranked by total profit
+ * desc, then total wins desc (ties break by user id, deterministic).
+ * Rows whose user has no profile are skipped — they cannot be shown
+ * without a name.
+ */
+export interface BlackjackLeaderboardEntry {
+  rank: number;
+  userId: string;
+  /** Same display rule as chat (`chatDisplayName`): "Alice (ali)". */
+  displayName: string;
+  avatarUrl: string | null;
+  department: string | null;
+  totalHands: number;
+  totalWins: number;
+  totalLosses: number;
+  totalPushes: number;
+  totalProfit: number;
+  totalBet: number;
+  totalPayout: number;
+  blackjackCount: number;
+  xiBanCount: number;
+  fiveCardCount: number;
+  handsDealt: number;
+  bestHand: string | null;
+}
+
+export function blackjackLeaderboard(
+  rows: readonly UserBlackjackPointsRecord[],
+  profiles: ReadonlyMap<string, LeaderboardProfile>,
+): BlackjackLeaderboardEntry[] {
+  const entries = rows
+    .filter((row) => profiles.has(row.userId))
+    .map((row) => {
+      const profile = profiles.get(row.userId)!;
+      return {
+        rank: 0, // assigned below after sorting
+        userId: row.userId,
+        displayName: chatDisplayName(profile),
+        avatarUrl: profile.avatarUrl,
+        department: profile.department,
+        totalHands: row.totalHands,
+        totalWins: row.totalWins,
+        totalLosses: row.totalLosses,
+        totalPushes: row.totalPushes,
+        totalProfit: row.totalProfit,
+        totalBet: row.totalBet,
+        totalPayout: row.totalPayout,
+        blackjackCount: row.blackjackCount,
+        xiBanCount: row.xiBanCount,
+        fiveCardCount: row.fiveCardCount,
+        handsDealt: row.handsDealt,
+        bestHand: row.bestHand,
+      };
+    });
+  entries.sort(
+    (a, b) =>
+      b.totalProfit - a.totalProfit ||
+      b.totalWins - a.totalWins ||
+      (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0),
+  );
+  entries.forEach((entry, index) => {
+    entry.rank = index + 1;
+  });
   return entries;
 }

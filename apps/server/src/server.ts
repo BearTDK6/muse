@@ -11,6 +11,7 @@ import {
   toPublicBlackjackTable,
   validateBlackjackTableCreate,
   validateChipAmount,
+  zeroBlackjackPoints,
   type BlackjackHandDetail,
   type BlackjackHandHistoryEntry,
   type BlackjackTableRecord,
@@ -27,6 +28,7 @@ import {
 } from './registrations.ts';
 import {
   aggregateLeaderboard,
+  blackjackLeaderboard,
   InMemoryTournamentResultStore,
   isMonthKey,
   monthKeyOf,
@@ -2182,6 +2184,54 @@ export function createAppServer(config: AppConfig): Server {
           }
         }
         sendJson(res, 200, await blackjack.playerStats(caller.id, tableId ?? undefined));
+        return;
+      }
+
+      // GET /api/blackjack/leaderboard — XB-07: the separate blackjack
+      // board (`UserBlackjackPoints`, never mixed with poker points),
+      // ranked by total profit desc then total wins desc. Any
+      // authenticated user; `?department=X` filters like the global
+      // poker board.
+      if (req.method === 'GET' && url.pathname === '/api/blackjack/leaderboard') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer <redacted> is required' });
+          return;
+        }
+        const departmentRaw = url.searchParams.get('department');
+        const department =
+          departmentRaw === null || departmentRaw.trim() === '' ? null : departmentRaw.trim();
+        const rows = await blackjack.listBlackjackLeaderboard();
+        const profiles = await leaderboardProfiles(
+          users,
+          rows.map((row) => row.userId),
+        );
+        const entries = blackjackLeaderboard(rows, profiles);
+        const departments = [...new Set(entries.map((entry) => entry.department).filter((d) => d !== null))].sort(
+          (a, b) => a!.localeCompare(b!),
+        );
+        const filtered =
+          department === null
+            ? entries
+            : entries.filter(
+                (entry) => entry.department !== null && entry.department.toLowerCase() === department.toLowerCase(),
+              );
+        sendJson(res, 200, { department, departments, entries: filtered });
+        return;
+      }
+
+      // GET /api/blackjack/me/points — XB-07: the caller's own
+      // leaderboard row. A player with no settled hand yet gets a
+      // zero row (not a 404), so the profile section can render
+      // without a special case.
+      if (req.method === 'GET' && url.pathname === '/api/blackjack/me/points') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer <redacted> is required' });
+          return;
+        }
+        const row = await blackjack.getUserBlackjackPoints(caller.id);
+        sendJson(res, 200, row ?? zeroBlackjackPoints(caller.id));
         return;
       }
 
