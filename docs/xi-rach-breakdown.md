@@ -85,7 +85,7 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   seam `blackjackDeck`).
 
 ### XB-05 — Web UI bàn xì rách — Issue #70
-- Status: **dev-done** (2026-12-08), QA #90.
+- Status: **qa-passed** (2026-12-08), QA #90 đã đóng (QA commit `85cb9c3`).
 - Trang `/blackjack`: danh sách bàn mở + tạo bàn. Trang
   `/blackjack/[id]`: bàn chơi tái dùng khung `PokerTable.tsx`/`game-room`,
   bài cái (1 lá úp), bài từng người chơi, ghế cái có badge, thanh đặt
@@ -105,6 +105,15 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   alice + bob): cược/deal/Hit/Stand/kết quả đều chạy, bài cái 1
   ngửa + 1 úp, bài người khác chỉ lộ sau khi lật, chip bảo toàn.
   Dữ liệu test đã dọn (ví về 10.000, 0 bàn, 0 ván).
+- QA #90 ĐẠT (2026-12-08): `npm test` 650/650 (22 kiểm chứng biên
+  độc lập mới `qa-xb05-checks.test.ts`), lint 0 errors, typecheck
+  pass, build pass. Live 4 ván (bàn "XB-05 QA Table"): buy-in form
+  khi chưa ngồi, cược/Deal + đếm ngược 20s, auto-stand với feed
+  "(auto-stand — time expired)", form cược hiện lại ngay sau settle,
+  feed báo cược ván mới, chip bảo toàn 30.000. QA sửa 2 lỗi nhỏ
+  (commit `85cb9c3`, có regression test): `newBettors` bỏ sót cược
+  ván mới; `mergePublicHand` lấy tổng công khai đè tổng riêng của
+  nhà cái (4♥ 6♠ hiện "4") — nay giữ tổng riêng đến khi lật bài.
 
 ### XB-06 — Chip + lịch sử ván xì rách — Issue #71
 - Status: todo.

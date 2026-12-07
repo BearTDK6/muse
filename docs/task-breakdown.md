@@ -1738,7 +1738,7 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   thể đặt lại luật khi kiểm toán chip.
 
 ### XB-05 — [Muse] Web UI bàn xì rách
-- Status: **dev-done** (2026-12-08) — Issue GitHub #70; QA issue #90.
+- Status: **qa-passed** (2026-12-08) — Issue GitHub #70 (đã đóng); QA issue #90 đã đóng (QA ĐẠT, QA commit `85cb9c3`).
 - Đã làm: lib thuần mới `apps/web/src/lib/blackjack-table.ts`
   (shape snapshot `blackjack:state`, nhãn phase/status/outcome,
   đếm ngược deadline tuyệt đối, `canBetBlackjack` /
@@ -1785,6 +1785,25 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   tròn lên (`Math.ceil`) nên có thể hiện 21s lúc mới chia; feed
   activity chỉ lưu trong bộ nhớ trang — tải lại là mất (lịch sử ván
   là XB-06).
+- QA #90 ĐẠT (2026-12-08, QA commit `85cb9c3`): `npm test` 650/650
+  (22 kiểm chứng biên độc lập mới `qa-xb05-checks.test.ts`), lint 0
+  errors, typecheck pass, `next build` pass. Live 4 ván thật (bàn
+  "XB-05 QA Table", nguyen + alice + bob, nhà cái luân phiên): form
+  buy-in khi chưa ngồi, cược/Deal + đếm ngược 20s, cái 1 ngửa + 1
+  úp (tổng chỉ lá ngửa), Hit/Stand qua UI, hết giờ auto-stand với
+  feed "(auto-stand — time expired)", banner kết quả + form cược
+  hiện lại ngay sau settle, feed báo cược ván mới ("Bob bet 100"),
+  chip bảo toàn 30.000 (thắng 2× kiểm chứng; cuối alice 10.100,
+  bob 10.100, nguyen 9.800). QA sửa 2 lỗi nhỏ (đều có regression
+  test): (1) `newBettors` bỏ sót cược ván mới khi người cược cũng
+  chơi ván trước — nay khác `handId` thì báo đủ; (2) `mergePublicHand`
+  lấy tổng công khai (chỉ lá ngửa) đè tổng riêng của nhà cái — live
+  nhà cái cầm 4♥ 6♠ mà tổng hiện "4"; nay chỉ lấy tổng công khai khi
+  view mang đủ bài (sau lật), còn không giữ tổng riêng trước đó;
+  `mergePublicHand` chuyển sang lib thuần. Lưu ý: trả 3×/hòa chưa
+  gặp trong 4 ván live (đã phủ bằng unit test XB-02); bàn test không
+  có nút đóng trong UI (scope XB-08), đã dọn trực tiếp DB; dữ liệu
+  test đã dọn (ví về 10.000, 0 bàn, 0 ván).
 
 ## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
 
