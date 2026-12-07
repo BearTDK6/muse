@@ -41,7 +41,7 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
 - Pure function, không chạm DB/WS để test dễ.
 
 ### XB-03 — API bàn xì rách + đặt cược + luân phiên làm cái — Issue #68
-- Status: **dev-done** (2026-12-07) — xem `docs/task-breakdown.md`.
+- Status: **qa-passed** (2026-12-07) — QA issue #78 đã đóng (QA đạt).
 - REST: `POST /api/blackjack/tables`, `GET /api/blackjack/tables`,
   `GET /api/blackjack/tables/:id`, `POST .../join` (buy-in ví → ghế),
   `POST .../leave` (trả chip ghế → ví), `POST .../topup` (nạp thêm ví

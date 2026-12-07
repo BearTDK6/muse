@@ -1664,8 +1664,8 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   mutate deck/hand, xì bàn/ngũ linh thua cái xì dách nhưng thắng 3× trước
   21 thường của cái, hòa 21–21, cái ngũ linh 21 chỉ tính là 21).
 ### XB-03 — [Muse] API bàn xì rách + đặt cược + luân phiên làm cái
-- Status: **dev-done** (2026-12-07) — Issue GitHub #68 (chờ đóng);
-  QA issue sẽ tạo sau khi commit (theo quy tắc dev → QA).
+- Status: **qa-passed** (2026-12-07) — Issue GitHub #68 (đã đóng);
+  QA issue #78 đã đóng (QA đạt).
 - Đã làm: file mới `apps/server/src/blackjack.ts` —
   `BlackjackTableStore` + `InMemoryBlackjackTableStore` (create/list/
   find/join/leave/topup/bet), `nextDealerSeatNumber` (xoay chiều kim
