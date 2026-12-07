@@ -1806,7 +1806,7 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   test đã dọn (ví về 10.000, 0 bàn, 0 ván).
 
 ### XB-06 — [Muse] Chip + lịch sử ván xì rách
-- Status: dev-done (2026-12-08) — Issue GitHub #71 (đã đóng); QA issue sẽ ghi sau khi tạo trên GitHub.
+- Status: dev-done (2026-12-08) — Issue GitHub #71 (đã đóng); QA issue #91 (chờ QA).
 - Đã làm: store thêm `listHandHistory` / `getHandDetail` /
   `playerStats` (cả in-memory + Prisma; chỉ ván SETTLED mới vào lịch
   sử, ván đang mở trả 404 để không lộ bài); route mới
@@ -1825,6 +1825,20 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   40.000 (4 người) qua join/bet/settle/leave; settle lại không động
   chip + không thêm lịch sử; stats đúng từng người (bob xì dách +400,
   carol −200 rồi +200 → 0).
+- Kiểm chứng live bằng trình duyệt thật (bàn "XB-06 Live", nguyen +
+  alice + bob, 3 ván): history liệt kê đúng ván mới nhất trước + net
+  từng người, replay hiện đủ bài + action log theo thứ tự, stats khớp
+  từng người, bảo toàn chip 30.000 qua join/bet/settle/leave, ví cuối
+  mỗi người về đúng 10.000. Phát hiện 2 lỗi, đã sửa trong cùng lần
+  dev: (1) panel history/stats không tự cập nhật sau settle nếu lỡ
+  event `hand_completed` — nay refresh thêm khi snapshot chuyển sang
+  SETTLED (lỗi TDZ kèm theo: `useCallback` khai báo sau socket effect
+  nên deps array đọc biến chưa khởi tạo — đã chuyển lên trước effect);
+  (2) banner kết quả hiện "Seat ?" khi thiếu profile — nay merge
+  profile từ history vào map tên. Kiểm chứng lại live 1 ván (Hand 3,
+  nguyen bust −100, cái Bob 23): history + stats + banner "You −100"
+  + feed đều PASS trong ~10 giây, không tải lại trang (lúc settle
+  xong vẫn còn số cũ vài giây rồi mới cập nhật — độ trễ tunnel).
 - Lưu ý cho QA: chưa xử lý khôi phục ván dở khi server restart giữa
   ván (ván PLAYING trong DB sẽ kẹt, cược giữ trong ván) — settle
   idempotent đã có, nhưng restart-recovery là việc riêng, chưa thuộc

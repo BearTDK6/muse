@@ -116,7 +116,7 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   nhà cái (4♥ 6♠ hiện "4") — nay giữ tổng riêng đến khi lật bài.
 
 ### XB-06 — Chip + lịch sử ván xì rách — Issue #71
-- Status: dev-done (QA issue sẽ ghi sau khi tạo trên GitHub).
+- Status: dev-done (QA issue #91).
 - Nối ví chip chung: buy-in/rời bàn (XB-03) và settle từng ván (XB-04)
   đều ghi giao dịch rõ ràng, không để chip âm, không mất chip khi server
   restart giữa ván (settle idempotent). Lịch sử ván:
