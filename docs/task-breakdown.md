@@ -1641,10 +1641,21 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   constraint `BlackjackSeat_chipBalance_non_negative` (raw SQL như
   DB-02); plan tổng thể ghi vào `docs/xi-rach-breakdown.md`; test mới
   `apps/server/test/migration-xb01.test.ts` (9 test).
-- Kiểm chứng dev: `prisma validate` pass; `migrate diff` rỗng (migration
-  khớp schema); `prisma migrate deploy` chạy sạch trên DB scratch mới
-  (`pokerclub_xb01_scratch`: 18 bảng, đủ 5 bảng Blackjack, CHECK tồn
-  tại; insert ghế trùng số ghế bị unique violation, insert chip âm bị
-  CHECK violation); deploy lên DB demo `pokerclub_demo` OK (5 bảng mới,
-  dữ liệu cũ còn nguyên: 2 user, 1 giải); `npm test` 339/339 (330 cũ +
-  9 mới); lint 0 errors (2 warning `<img>` đã biết); typecheck pass.
+### XB-02 — [Muse] Engine xì rách thuần (chia bài, tính điểm, settle)
+- Status: **dev-done** (2026-12-07) — Issue GitHub #67; QA issue chờ tạo.
+- Đã làm: file mới `apps/server/src/blackjack-engine.ts` (pure function,
+  không chạm DB/WS, tái dùng `Card`/`createDeck`/`shuffleDeck` từ
+  `@company-poker-club/poker-engine`): `handValue` (A linh hoạt 1/11),
+  `isBlackjack` (A + 10/J/Q/K, đúng 2 lá), `isXiBan` (2 lá A),
+  `isFiveCard` (đúng 5 lá, tổng ≤ 21), `isBust`, `handKind`,
+  `dealerShouldHit` (rút < 16, dằn ≥ 16), `dealBlackjack` (chia vòng
+  tròn, không trùng lá, không mutate deck), `newShuffledDeck`,
+  `dealerPlay` (cái rút tới ≥ 16 từ bộ bài cho trước), `settleHand`
+  (thắng thường 2× cược, xì dách/xì bàn/ngũ linh 3× cược, hòa hoàn cược,
+  thua 0; cái quắc thì mọi người chưa quắc đều thắng, xì dách vẫn 3×;
+  cái xì dách thắng mọi tay không phải xì dách, xì dách gặp xì dách hòa;
+  người quắc luôn thua kể cả khi cái quắc). Test mới
+  `apps/server/test/blackjack-02.test.ts` (17 test).
+- Kiểm chứng dev: `npm test` 359/359 (342 cũ + 17 mới); lint 0 errors
+  (2 warning `<img>` đã biết ở PokerTable.tsx); typecheck pass.
+
