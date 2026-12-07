@@ -95,14 +95,15 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-03 — Bộ 30 câu hỏi Tết — Issue #81
 
-- Status: **dev-done** (2026-12-08) — QA issue #87 (chờ QA).
+- Status: **qa-passed** (2026-12-08) — QA issue #87 (đã đóng).
 - File dữ liệu `apps/web/src/lib/tet/questions.ts` (type `Question` theo
   PRD §5.4: id, roundId, type, question, answer, explanation, options?,
   points, duration; thêm `category` cho tỷ trọng §9, `scrambled` cho
   V2, `svgHint` cho V3) + helper `questionsForRound`/`getQuestion`;
   đủ 30 câu đúng số lượng/điểm/thời gian từng vòng (10+5+5+5+5);
-  tỷ trọng §9: từ vựng 6, thành ngữ/tục ngữ 7, văn hóa/phong tục 8,
-  chơi chữ/câu đố mẹo 6, ca dao/câu đối/văn học 3; V2 xáo chữ kiểm tra
+  tỷ trọng §9 thực tế: từ vựng 6, thành ngữ/tục ngữ 6, văn hóa/phong
+  tục 9, chơi chữ/câu đố mẹo 6, ca dao/câu đối/văn học 3 (trong dung
+  sai ±1 câu; dev ghi nhầm 7/8, QA đã đính chính); V2 xáo chữ kiểm tra
   đúng đa tập chữ cái của đáp án (đã sửa 2 lỗi dữ liệu tự phát hiện:
   "Mai" dùng A thường không phải Á, "Lì xì" có hai chữ ì); V3 gợi ý
   SVG nội tuyến (bánh chưng, hoa đào, lì xì, mâm ngũ quả, câu đối),
@@ -113,6 +114,15 @@ project riêng. Issue GitHub #79..#83.
   typecheck pass, `next build` pass (route `/tet`). Lưu ý: 1 lần chạy
   full suite test XB-04 fail thoáng qua do timing (flaky đã biết),
   chạy lại pass 505/505.
+- QA #87 (2026-12-08): **QA ĐẠT** — `npm test` 514/514 (gồm 9 kiểm
+  chứng biên độc lập mới `qa-tet03-checks.test.ts`), lint 0 errors,
+  typecheck pass, `next build` pass. QA sửa 2 lỗi nội dung: (1) v4-q04
+  gán câu đối dân gian "Thịt mỡ, dưa hành..." cho Nguyễn Công Trứ
+  (sai) → đổi sang câu đối tương truyền của Nguyễn Công Trứ ("Tối ba
+  mươi, co cẳng đạp thằng Bần ra cửa / Sáng mồng một, giơ tay bồng
+  ông Phúc vào nhà"); (2) v5-q05 trích sai câu thơ → sửa theo đúng
+  câu trong bài thơ chúc Tết Giáp Ngọ 1954 của Hồ Chí Minh ("Năm
+  mới, thắng lợi càng mới, thành công càng nhiều").
 
 ### TET-04 — Sân khấu (stage UI) — Issue #82
 

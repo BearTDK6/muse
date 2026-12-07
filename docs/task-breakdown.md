@@ -1802,14 +1802,16 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   Không sửa code dev; chỉ thêm file test QA.
 
 ### TET-03 — [Muse] Bộ 30 câu hỏi Tết
-- Status: **dev-done** (2026-12-08) — Issue GitHub #81 (đã đóng);
-  QA issue #87 (chờ QA).
+- Status: **qa-passed** (2026-12-08) — Issue GitHub #81 (đã đóng);
+  QA issue #87 (đã đóng).
 - Đã làm: file dữ liệu `apps/web/src/lib/tet/questions.ts` (type
   `Question` theo PRD §5.4 + `category` cho tỷ trọng §9, `scrambled`
   cho V2, `svgHint` cho V3) + helper `questionsForRound`/`getQuestion`;
   đủ 30 câu đúng số lượng/điểm/thời gian từng vòng (10+5+5+5+5);
-  tỷ trọng §9: từ vựng 6, thành ngữ/tục ngữ 7, văn hóa/phong tục 8,
-  chơi chữ/câu đố mẹo 6, ca dao/câu đối/văn học 3; V2 xáo chữ kiểm tra
+  tỷ trọng §9 thực tế: từ vựng 6, thành ngữ/tục ngữ 6, văn hóa/phong
+  tục 9, chơi chữ/câu đố mẹo 6, ca dao/câu đối/văn học 3 (trong dung
+  sai ±1 câu của checklist QA; dev ghi nhầm 7/8, đã đính chính);
+  V2 xáo chữ kiểm tra
   đúng đa tập chữ cái của đáp án; V3 gợi ý SVG nội tuyến (bánh chưng,
   hoa đào, lì xì, mâm ngũ quả, câu đối), không chứa đáp án; V4/V5
   trắc nghiệm 4 lựa chọn, đáp án nằm trong options; mọi câu có đáp
@@ -1817,3 +1819,16 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   `apps/web/test/tet-03.test.ts` (14 test). Kiểm chứng: `npm test`
   505/505, lint 0 errors (2 warning cũ), typecheck pass, `next build`
   pass (route `/tet`).
+- QA #87 (2026-12-08): **QA ĐẠT**. Kiểm chứng độc lập trên commit dev
+  `e1d9113`: `npm test` 514/514 (gồm 9 kiểm chứng biên độc lập mới
+  `qa-tet03-checks.test.ts`, giữ lại làm regression), lint 0 errors
+  (2 warning cũ), typecheck pass, `next build` pass (route `/tet`).
+  QA phát hiện và sửa 2 lỗi nội dung trong cùng lần chạy: (1) v4-q04
+  gán câu đối dân gian "Thịt mỡ, dưa hành, câu đối đỏ / Cây nêu,
+  tràng pháo, bánh chưng xanh" cho Nguyễn Công Trứ (sai — mọi nguồn
+  đều ghi là câu đối dân gian); đã đổi sang câu đối tương truyền của
+  Nguyễn Công Trứ ("Tối ba mươi, co cẳng đạp thằng Bần ra cửa /
+  Sáng mồng một, giơ tay bồng ông Phúc vào nhà"). (2) v5-q05 trích
+  sai câu thơ ("Năm mới thắng lợi mới"); đã sửa theo đúng câu trong
+  bài thơ chúc Tết Giáp Ngọ 1954 của Hồ Chí Minh ("Năm mới, thắng
+  lợi càng mới, thành công càng nhiều").

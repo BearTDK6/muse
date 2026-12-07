@@ -361,9 +361,9 @@ const ROUND_4: readonly Question[] = [
     4,
     'quiz',
     'literature',
-    'Câu đối "Thịt mỡ, dưa hành, câu đối đỏ / Cây nêu, tràng pháo, bánh chưng xanh" là của ai?',
+    'Câu đối "Tối ba mươi, co cẳng đạp thằng Bần ra cửa / Sáng mồng một, giơ tay bồng ông Phúc vào nhà" là của ai?',
     'Nguyễn Công Trứ',
-    'Đây là câu đối Tết nổi tiếng của Nguyễn Công Trứ, liệt kê đủ nét đặc trưng của Tết xưa.',
+    'Câu đối Tết tương truyền là của Nguyễn Công Trứ, dí dỏm tiễn cái nghèo (thằng Bần) ra cửa và đón cái phúc (ông Phúc) vào nhà ngày đầu năm.',
     {
       options: ['Nguyễn Công Trứ', 'Tú Xương', 'Hồ Xuân Hương', 'Nguyễn Khuyến'],
     },
@@ -446,9 +446,9 @@ const ROUND_5: readonly Question[] = [
     5,
     'final',
     'culture',
-    'Bài thơ chúc Tết nổi tiếng có câu "Năm mới thắng lợi mới" là của ai?',
+    'Bài thơ chúc Tết nổi tiếng có câu "Năm mới, thắng lợi càng mới, thành công càng nhiều" là của ai?',
     'Hồ Chí Minh',
-    'Câu thơ trong bài thơ chúc Tết của Chủ tịch Hồ Chí Minh, đọc vào đêm giao thừa qua đài phát thanh.',
+    'Câu này nằm trong bài thơ chúc Tết Giáp Ngọ 1954 của Chủ tịch Hồ Chí Minh: "Năm mới, thắng lợi càng mới, thành công càng nhiều."',
     { options: ['Hồ Chí Minh', 'Tố Hữu', 'Xuân Diệu', 'Nguyễn Du'] },
   ),
 ];
