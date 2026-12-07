@@ -1773,7 +1773,7 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
 
 ### TET-02 — [Muse] Game engine (state machine, timer, tính điểm)
 - Status: **dev-done** (2026-12-08) — Issue GitHub #80 (đã đóng);
-  QA issue `TBD`.
+  QA issue #86 (đang mở).
 - Đã làm: engine thuần `apps/web/src/lib/tet/engine.ts` (state machine
   Ready → QuestionVisible → TimerRunning → Answering/TimeUp →
   AnswerReveal → Scoring → Ready … → RoundOver … → GameOver; không

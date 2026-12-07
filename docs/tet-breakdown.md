@@ -54,7 +54,7 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-02 — Game engine (state machine, timer, tính điểm) — Issue #80
 
-- Status: **dev-done** (2026-12-08) — dev commit `TBD`, QA issue `TBD`.
+- Status: **dev-done** (2026-12-08) — dev commit `5c6790c`, QA issue #86 (đang mở).
 - Engine thuần `apps/web/src/lib/tet/engine.ts` (không gọi API, không
   React/DOM): state machine Ready → QuestionVisible → TimerRunning →
   Answering/TimeUp → AnswerReveal → Scoring → Ready … → RoundOver →
