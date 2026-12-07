@@ -32,7 +32,7 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   (CHECK constraint như DB-02).
 
 ### XB-02 — Engine xì rách thuần (chia bài, tính điểm, settle) — Issue #67
-- Status: dev-done (2026-12-07, commit xem `docs/task-breakdown.md`); QA issue chờ tạo.
+- Status: **qa-passed** (2026-12-07, QA issue #77) — xem `docs/task-breakdown.md`.
 - File mới `apps/server/src/blackjack-engine.ts`: bộ bài 52 lá, xào, chia;
   tính điểm (A = 1 hoặc 11, có lợi nhất); nhận diện xì dách, xì bàn,
   ngũ linh, quắc (> 21). Luật cái: rút < 16, dằn ≥ 16. Hàm settle so từng

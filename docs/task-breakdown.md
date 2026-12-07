@@ -1642,7 +1642,7 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   DB-02); plan tổng thể ghi vào `docs/xi-rach-breakdown.md`; test mới
   `apps/server/test/migration-xb01.test.ts` (9 test).
 ### XB-02 — [Muse] Engine xì rách thuần (chia bài, tính điểm, settle)
-- Status: **dev-done** (2026-12-07) — Issue GitHub #67; QA issue chờ tạo.
+- Status: **qa-passed** (2026-12-07, QA issue #77) — Issue GitHub #67; dev commit `e65ce7f`.
 - Đã làm: file mới `apps/server/src/blackjack-engine.ts` (pure function,
   không chạm DB/WS, tái dùng `Card`/`createDeck`/`shuffleDeck` từ
   `@company-poker-club/poker-engine`): `handValue` (A linh hoạt 1/11),
@@ -1658,4 +1658,9 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   `apps/server/test/blackjack-02.test.ts` (17 test).
 - Kiểm chứng dev: `npm test` 359/359 (342 cũ + 17 mới); lint 0 errors
   (2 warning `<img>` đã biết ở PokerTable.tsx); typecheck pass.
+- Kiểm chứng QA (#77): `npm test` 359/359, lint 0 errors, typecheck pass
+  trên commit dev `e65ce7f`; 22 kiểm chứng biên độc lập gọi thẳng engine
+  đều PASS (A linh hoạt nhiều lá, ngũ linh đúng 5 lá, dằn soft 16, không
+  mutate deck/hand, xì bàn/ngũ linh thua cái xì dách nhưng thắng 3× trước
+  21 thường của cái, hòa 21–21, cái ngũ linh 21 chỉ tính là 21).
 
