@@ -1772,8 +1772,8 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   mobile (cùng `NAV_ITEMS`).
 
 ### TET-02 — [Muse] Game engine (state machine, timer, tính điểm)
-- Status: **dev-done** (2026-12-08) — Issue GitHub #80 (đã đóng);
-  QA issue #86 (đang mở).
+- Status: **qa-passed** (2026-12-08) — Issue GitHub #80 (đã đóng);
+  QA issue #86 (đã đóng, ĐẠT).
 - Đã làm: engine thuần `apps/web/src/lib/tet/engine.ts` (state machine
   Ready → QuestionVisible → TimerRunning → Answering/TimeUp →
   AnswerReveal → Scoring → Ready … → RoundOver … → GameOver; không
@@ -1786,3 +1786,17 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   nhận ở TET-05); test mới `apps/web/test/tet-02.test.ts` (35 test).
   Kiểm chứng: `npm test` 463/463, lint 0 errors, typecheck pass,
   `next build` pass (route `/tet`).
+- QA (2026-12-08, issue #86, **ĐẠT**): kiểm chứng độc lập trên commit
+  dev `5c6790c` (đã merge `main`, `61c1dd0` là con của nó): `npm test`
+  491/491 (gồm 28 kiểm chứng biên độc lập `qa-tet02-checks.test.ts`,
+  giữ lại làm regression), lint 0 errors (2 warning cũ), typecheck
+  pass, `next build` pass (route `/tet`). Kiểm chứng biên đều pass:
+  chuyển trạng thái sai phase không làm hỏng game, cướp lượt V1/V3
+  (timer mới đủ thời lượng, đội đã sai không buzz lại), V2 cùng trả
+  lời + sửa đáp án, V4 luân phiên A/B và MC override bằng
+  `assignAnswering`, V5 cược (clamp 0..điểm, sai/không trả lời trừ
+  cược, sàn 0, hoàn tác khôi phục đúng kể cả delta đã clamp),
+  timer timestamp (pause/resume, nhảy giờ lớn → hết giờ),
+  serialize/parse round-trip + localStorage hỏng → null, chơi trọn
+  30 câu → gameOver (A 890 / B 0, 28 log điểm) và hòa → `draw`.
+  Không sửa code dev; chỉ thêm file test QA.

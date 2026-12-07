@@ -54,7 +54,7 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-02 — Game engine (state machine, timer, tính điểm) — Issue #80
 
-- Status: **dev-done** (2026-12-08) — dev commit `5c6790c`, QA issue #86 (đang mở).
+- Status: **qa-passed** (2026-12-08) — dev commit `5c6790c`, QA issue #86 (đã đóng, ĐẠT).
 - Engine thuần `apps/web/src/lib/tet/engine.ts` (không gọi API, không
   React/DOM): state machine Ready → QuestionVisible → TimerRunning →
   Answering/TimeUp → AnswerReveal → Scoring → Ready … → RoundOver →
@@ -88,6 +88,10 @@ project riêng. Issue GitHub #79..#83.
   cả hai đội đã trả lời chuyển sang `answerReveal` nhưng chưa tính
   `pendingScores` — đã tách helper `pendingScoresForAnswers` dùng
   chung với `revealAnswer`.
+- QA (2026-12-08, issue #86, **ĐẠT**): `npm test` 491/491 (gồm 28
+  kiểm chứng biên độc lập `qa-tet02-checks.test.ts`, giữ lại làm
+  regression), lint 0 errors, typecheck pass, `next build` pass.
+  Không sửa code dev; chỉ thêm file test QA + ghi qa-passed vào docs.
 
 ### TET-03 — Bộ 30 câu hỏi Tết — Issue #81
 
