@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Card } from '@company-poker-club/poker-engine';
-import type { BlackjackSettleOutcome } from './blackjack-engine.ts';
+import { handValue, type BlackjackSettleOutcome } from './blackjack-engine.ts';
 
 /**
  * XB-03 — REST API for free-play blackjack (xì rách) tables + betting +
@@ -88,6 +88,94 @@ export interface BlackjackHandSummary {
   completedAt: Date | null;
 }
 
+/**
+ * XB-06 — one settled hand as history shows it: the dealer's final
+ * cards (revealed only at settle), every player's cards, bet, outcome
+ * and payout. `net` is the player's chip change for the hand
+ * (payout - bet: +400 on a 200 blackjack win, -200 on a bust).
+ */
+export interface BlackjackHistoryPlayer {
+  userId: string;
+  cards: Card[];
+  bet: number;
+  result: BlackjackSettleOutcome | null;
+  payout: number;
+  net: number;
+}
+
+export interface BlackjackHandHistoryEntry {
+  id: string;
+  tableId: string;
+  handNumber: number;
+  dealerUserId: string;
+  dealerCards: Card[];
+  /** Best value of the dealer's final cards (XB-02 `handValue`). */
+  dealerValue: number;
+  status: BlackjackHandStatus;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  players: BlackjackHistoryPlayer[];
+}
+
+/** One row of a hand's action log (BET / DEAL / HIT / STAND / SETTLE). */
+export interface BlackjackHandActionEntry {
+  userId: string;
+  actionType: string;
+  amount: number;
+  sequence: number;
+  createdAt: Date | null;
+}
+
+/** XB-06 — a settled hand replayed in full: cards + the action log. */
+export interface BlackjackHandDetail extends BlackjackHandHistoryEntry {
+  actions: BlackjackHandActionEntry[];
+}
+
+export interface BlackjackHandHistoryPage {
+  hands: BlackjackHandHistoryEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/**
+ * XB-06 — personal blackjack stats, counted from SETTLED hands only
+ * (a hand still in play contributes nothing). `tableId` is null for
+ * the all-tables view. Wins count blackjack / xì bàn / ngũ linh /
+ * normal wins together; `blackjackCount` / `xiBanCount` /
+ * `fiveCardCount` break the specials out. `handsDealt` counts hands
+ * the player dealt (the dealer never bets, so those hands are not in
+ * `handsPlayed`).
+ */
+export interface BlackjackPlayerStats {
+  userId: string;
+  tableId: string | null;
+  handsPlayed: number;
+  wins: number;
+  losses: number;
+  pushes: number;
+  totalBet: number;
+  totalPayout: number;
+  /** Sum of (payout - bet) over settled hands. */
+  totalProfit: number;
+  blackjackCount: number;
+  xiBanCount: number;
+  fiveCardCount: number;
+  handsDealt: number;
+}
+
+/** Outcomes that count as a win for the stats (XB-06). */
+export const BLACKJACK_WIN_OUTCOMES: readonly BlackjackSettleOutcome[] = [
+  'blackjack',
+  'xi-ban',
+  'five-card',
+  'win',
+];
+
+export function isBlackjackWinOutcome(outcome: string): boolean {
+  return (BLACKJACK_WIN_OUTCOMES as readonly string[]).includes(outcome);
+}
+
 export interface BlackjackBetRecord {
   handId: string;
   handNumber: number;
@@ -156,6 +244,35 @@ export function toPublicBlackjackHand(h: BlackjackHandSummary): Record<string, u
     status: h.status,
     startedAt: h.startedAt ? h.startedAt.toISOString() : null,
     completedAt: h.completedAt ? h.completedAt.toISOString() : null,
+  };
+}
+
+/** XB-06 — a history entry as the API returns it (dates as ISO strings). */
+export function toPublicBlackjackHistoryEntry(
+  entry: BlackjackHandHistoryEntry,
+): Record<string, unknown> {
+  return {
+    id: entry.id,
+    tableId: entry.tableId,
+    handNumber: entry.handNumber,
+    dealerUserId: entry.dealerUserId,
+    dealerCards: entry.dealerCards,
+    dealerValue: entry.dealerValue,
+    status: entry.status,
+    startedAt: entry.startedAt ? entry.startedAt.toISOString() : null,
+    completedAt: entry.completedAt ? entry.completedAt.toISOString() : null,
+    players: entry.players,
+  };
+}
+
+/** XB-06 — a hand detail as the API returns it (dates as ISO strings). */
+export function toPublicBlackjackHandDetail(entry: BlackjackHandDetail): Record<string, unknown> {
+  return {
+    ...toPublicBlackjackHistoryEntry(entry),
+    actions: entry.actions.map((action) => ({
+      ...action,
+      createdAt: action.createdAt ? action.createdAt.toISOString() : null,
+    })),
   };
 }
 
@@ -412,6 +529,27 @@ export interface BlackjackTableStore {
     handId: string,
     input: BlackjackSettleInput,
   ): Promise<BlackjackSettleResult>;
+  /**
+   * XB-06 — settled hands at one table, newest first (by hand number),
+   * paginated. Only SETTLED hands appear: cards are revealed only at
+   * settle, so a hand still in play is never history.
+   */
+  listHandHistory(
+    tableId: string,
+    limit: number,
+    offset: number,
+  ): Promise<BlackjackHandHistoryPage>;
+  /**
+   * XB-06 — one settled hand replayed in full (cards, bets, results,
+   * action log). Returns null for an unknown hand — or a hand that has
+   * not settled yet, so its cards never leak through this endpoint.
+   */
+  getHandDetail(tableId: string, handId: string): Promise<BlackjackHandDetail | null>;
+  /**
+   * XB-06 — one player's stats from settled hands. With `tableId` the
+   * stats cover that table only; without it, every table.
+   */
+  playerStats(userId: string, tableId?: string): Promise<BlackjackPlayerStats>;
 }
 
 export interface BlackjackOpenHand {
@@ -491,7 +629,7 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
   /** XB-04 — recorded HIT / STAND / DEAL / SETTLE actions per hand (parity with the Prisma rows). */
   private handActions = new Map<
     string,
-    Array<{ userId: string; actionType: string; amount: number; sequence: number }>
+    Array<{ userId: string; actionType: string; amount: number; sequence: number; createdAt: Date }>
   >();
   private wallets: {
     walletBalance(userId: string): Promise<number | null>;
@@ -677,6 +815,13 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
       seatChipBalance: seat.chipBalance,
     };
     this.handBets.get(hand.id)!.set(userId, bet);
+    // XB-06 — the BET row the Prisma store writes too, so the hand
+    // replay shows the bet in the action log.
+    const sequence = (this.actionSequences.get(hand.id) ?? 0) + 1;
+    this.actionSequences.set(hand.id, sequence);
+    const actions = this.handActions.get(hand.id) ?? [];
+    actions.push({ userId, actionType: 'BET', amount, sequence, createdAt: new Date() });
+    this.handActions.set(hand.id, actions);
     return { ok: true, table, hand, bet, replayed: false };
   }
 
@@ -716,7 +861,7 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
     const sequence = (this.actionSequences.get(handId) ?? 0) + 1;
     this.actionSequences.set(handId, sequence);
     const actions = this.handActions.get(handId) ?? [];
-    actions.push({ userId: hand.dealerUserId, actionType: 'DEAL', amount: 0, sequence });
+    actions.push({ userId: hand.dealerUserId, actionType: 'DEAL', amount: 0, sequence, createdAt: new Date() });
     this.handActions.set(handId, actions);
     return { ok: true, hand };
   }
@@ -733,7 +878,7 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
     const sequence = (this.actionSequences.get(handId) ?? 0) + 1;
     this.actionSequences.set(handId, sequence);
     const actions = this.handActions.get(handId) ?? [];
-    actions.push({ userId, actionType, amount, sequence });
+    actions.push({ userId, actionType, amount, sequence, createdAt: new Date() });
     this.handActions.set(handId, actions);
     return true;
   }
@@ -772,7 +917,7 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
       const sequence = (this.actionSequences.get(handId) ?? 0) + 1;
       this.actionSequences.set(handId, sequence);
       const actions = this.handActions.get(handId) ?? [];
-      actions.push({ userId: result.userId, actionType: 'SETTLE', amount: result.payout, sequence });
+      actions.push({ userId: result.userId, actionType: 'SETTLE', amount: result.payout, sequence, createdAt: new Date() });
       this.handActions.set(handId, actions);
     }
     const dealerSeat = this.activeSeat(table, hand.dealerUserId);
@@ -783,5 +928,108 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
     }
     table.status = 'OPEN';
     return { ok: true, table, alreadySettled: false };
+  }
+
+  /**
+   * XB-06 — one settled hand as a history entry, from the in-memory
+   * maps (the Prisma store reads the same rows). A hand with no dealt
+   * cards (settled before a deal — impossible through the gateway,
+   * but defensive) still lists with empty cards.
+   */
+  private historyEntry(hand: BlackjackHandSummary): BlackjackHandHistoryEntry {
+    const stored = this.handCards.get(hand.id);
+    const bets = this.handBets.get(hand.id) ?? new Map<string, BlackjackBetRecord>();
+    const players: BlackjackHistoryPlayer[] = [...bets.values()]
+      .sort((a, b) => a.userId.localeCompare(b.userId))
+      .map((betRecord) => {
+        const entry = stored?.players.get(betRecord.userId);
+        const payout = entry?.payout ?? 0;
+        return {
+          userId: betRecord.userId,
+          cards: entry ? [...entry.cards] : [],
+          bet: betRecord.bet,
+          result: (entry?.result ?? null) as BlackjackSettleOutcome | null,
+          payout,
+          net: payout - betRecord.bet,
+        };
+      });
+    const dealerCards = stored ? [...stored.dealerCards] : [];
+    return {
+      id: hand.id,
+      tableId: hand.tableId,
+      handNumber: hand.handNumber,
+      dealerUserId: hand.dealerUserId,
+      dealerCards,
+      dealerValue: handValue(dealerCards),
+      status: hand.status,
+      startedAt: hand.startedAt,
+      completedAt: hand.completedAt,
+      players,
+    };
+  }
+
+  async listHandHistory(
+    tableId: string,
+    limit: number,
+    offset: number,
+  ): Promise<BlackjackHandHistoryPage> {
+    const settled = [...this.hands.values()]
+      .filter((hand) => hand.tableId === tableId && hand.status === 'SETTLED')
+      .sort((a, b) => b.handNumber - a.handNumber);
+    return {
+      hands: settled.slice(offset, offset + limit).map((hand) => this.historyEntry(hand)),
+      total: settled.length,
+      limit,
+      offset,
+    };
+  }
+
+  async getHandDetail(tableId: string, handId: string): Promise<BlackjackHandDetail | null> {
+    const hand = this.hands.get(handId);
+    if (!hand || hand.tableId !== tableId || hand.status !== 'SETTLED') return null;
+    const actions = [...(this.handActions.get(handId) ?? [])]
+      .sort((a, b) => a.sequence - b.sequence)
+      .map((action) => ({ ...action }));
+    return { ...this.historyEntry(hand), actions };
+  }
+
+  async playerStats(userId: string, tableId?: string): Promise<BlackjackPlayerStats> {
+    const stats: BlackjackPlayerStats = {
+      userId,
+      tableId: tableId ?? null,
+      handsPlayed: 0,
+      wins: 0,
+      losses: 0,
+      pushes: 0,
+      totalBet: 0,
+      totalPayout: 0,
+      totalProfit: 0,
+      blackjackCount: 0,
+      xiBanCount: 0,
+      fiveCardCount: 0,
+      handsDealt: 0,
+    };
+    for (const hand of this.hands.values()) {
+      if (hand.status !== 'SETTLED') continue;
+      if (tableId !== undefined && hand.tableId !== tableId) continue;
+      if (hand.dealerUserId === userId) stats.handsDealt += 1;
+      const entry = this.historyEntry(hand).players.find((p) => p.userId === userId);
+      if (!entry || entry.result === null) continue;
+      stats.handsPlayed += 1;
+      stats.totalBet += entry.bet;
+      stats.totalPayout += entry.payout;
+      stats.totalProfit += entry.net;
+      if (entry.result === 'push') {
+        stats.pushes += 1;
+      } else if (isBlackjackWinOutcome(entry.result)) {
+        stats.wins += 1;
+        if (entry.result === 'blackjack') stats.blackjackCount += 1;
+        if (entry.result === 'xi-ban') stats.xiBanCount += 1;
+        if (entry.result === 'five-card') stats.fiveCardCount += 1;
+      } else {
+        stats.losses += 1;
+      }
+    }
+    return stats;
   }
 }

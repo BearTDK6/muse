@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
+import type { Card } from '@company-poker-club/poker-engine';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
 import type {
   BlackjackBetResult,
@@ -15,13 +16,19 @@ import type {
   BlackjackTopUpResult,
 } from './blackjack.ts';
 import {
+  isBlackjackWinOutcome,
   nextDealerSeatNumber,
   nextFreeSeatNumber,
+  type BlackjackHandDetail,
+  type BlackjackHandHistoryEntry,
+  type BlackjackHandHistoryPage,
   type BlackjackHandSummary,
+  type BlackjackPlayerStats,
   type BlackjackSeatRecord,
   type BlackjackTableCreateInput,
   type BlackjackTableStore,
 } from './blackjack.ts';
+import { handValue, type BlackjackSettleOutcome } from './blackjack-engine.ts';
 import type {
   CheckInResult,
   RegisterResult,
@@ -1122,6 +1129,101 @@ export class PrismaBlackjackTableStore implements BlackjackTableStore {
       return { ok: true, table: toBlackjackTableRecord(updated), alreadySettled: false } as const;
     });
   }
+
+  async listHandHistory(
+    tableId: string,
+    limit: number,
+    offset: number,
+  ): Promise<BlackjackHandHistoryPage> {
+    const [rows, total] = await Promise.all([
+      this.db.blackjackHand.findMany({
+        where: { tableId, status: 'SETTLED' },
+        orderBy: { handNumber: 'desc' },
+        take: limit,
+        skip: offset,
+        include: { players: { orderBy: { userId: 'asc' } } },
+      }),
+      this.db.blackjackHand.count({ where: { tableId, status: 'SETTLED' } }),
+    ]);
+    return {
+      hands: rows.map((row) => toBlackjackHistoryEntry(row)),
+      total,
+      limit,
+      offset,
+    };
+  }
+
+  async getHandDetail(tableId: string, handId: string): Promise<BlackjackHandDetail | null> {
+    const row = await this.db.blackjackHand.findUnique({
+      where: { id: handId },
+      include: {
+        players: { orderBy: { userId: 'asc' } },
+        actions: { orderBy: { sequence: 'asc' } },
+      },
+    });
+    // Settled-only, like the in-memory store: an open hand's cards
+    // never leak through the history endpoint.
+    if (!row || row.tableId !== tableId || row.status !== 'SETTLED') return null;
+    return {
+      ...toBlackjackHistoryEntry(row),
+      actions: row.actions.map((action) => ({
+        userId: action.userId,
+        actionType: action.actionType,
+        amount: Number(action.amount),
+        sequence: action.sequence,
+        createdAt: action.createdAt,
+      })),
+    };
+  }
+
+  async playerStats(userId: string, tableId?: string): Promise<BlackjackPlayerStats> {
+    const rows = await this.db.blackjackHandPlayer.findMany({
+      where: {
+        userId,
+        hand: { status: 'SETTLED', ...(tableId ? { tableId } : {}) },
+      },
+      select: { bet: true, payout: true, result: true },
+    });
+    const handsDealt = await this.db.blackjackHand.count({
+      where: { dealerUserId: userId, status: 'SETTLED', ...(tableId ? { tableId } : {}) },
+    });
+    const stats: BlackjackPlayerStats = {
+      userId,
+      tableId: tableId ?? null,
+      handsPlayed: 0,
+      wins: 0,
+      losses: 0,
+      pushes: 0,
+      totalBet: 0,
+      totalPayout: 0,
+      totalProfit: 0,
+      blackjackCount: 0,
+      xiBanCount: 0,
+      fiveCardCount: 0,
+      handsDealt,
+    };
+    for (const row of rows) {
+      const result = row.result;
+      if (result === null) continue;
+      const bet = Number(row.bet);
+      const payout = Number(row.payout);
+      stats.handsPlayed += 1;
+      stats.totalBet += bet;
+      stats.totalPayout += payout;
+      stats.totalProfit += payout - bet;
+      if (result === 'push') {
+        stats.pushes += 1;
+      } else if (isBlackjackWinOutcome(result)) {
+        stats.wins += 1;
+        if (result === 'blackjack') stats.blackjackCount += 1;
+        if (result === 'xi-ban') stats.xiBanCount += 1;
+        if (result === 'five-card') stats.fiveCardCount += 1;
+      } else {
+        stats.losses += 1;
+      }
+    }
+    return stats;
+  }
 }
 
 type BlackjackTableRow = {
@@ -1198,6 +1300,74 @@ function toBlackjackHandSummary(row: BlackjackHandRow): BlackjackHandSummary {
     status: row.status,
     startedAt: row.startedAt,
     completedAt: row.completedAt,
+  };
+}
+
+const BLACKJACK_CARD_SUITS = new Set(['clubs', 'diamonds', 'hearts', 'spades']);
+
+/**
+ * XB-06 — cards back out of a Prisma Json column. Defensive: a row
+ * written before this task (or a hand that never dealt) yields an
+ * empty list instead of crashing the history endpoint.
+ */
+function jsonToCards(value: unknown): Card[] {
+  if (!Array.isArray(value)) return [];
+  const cards: Card[] = [];
+  for (const entry of value) {
+    if (
+      typeof entry === 'object' &&
+      entry !== null &&
+      'rank' in entry &&
+      'suit' in entry &&
+      typeof (entry as { rank: unknown }).rank === 'number' &&
+      typeof (entry as { suit: unknown }).suit === 'string'
+    ) {
+      const rank = (entry as { rank: number }).rank;
+      const suit = (entry as { suit: string }).suit;
+      if (Number.isInteger(rank) && rank >= 2 && rank <= 14 && BLACKJACK_CARD_SUITS.has(suit)) {
+        cards.push({ rank: rank as Card['rank'], suit: suit as Card['suit'] });
+      }
+    }
+  }
+  return cards;
+}
+
+type BlackjackHistoryRow = BlackjackHandRow & {
+  dealerCards: unknown;
+  players: Array<{
+    userId: string;
+    cards: unknown;
+    bet: bigint;
+    result: string | null;
+    payout: bigint;
+  }>;
+};
+
+/** XB-06 — a settled `BlackjackHand` row (+ its players) as a history entry. */
+function toBlackjackHistoryEntry(row: BlackjackHistoryRow): BlackjackHandHistoryEntry {
+  const dealerCards = jsonToCards(row.dealerCards);
+  return {
+    id: row.id,
+    tableId: row.tableId,
+    handNumber: row.handNumber,
+    dealerUserId: row.dealerUserId,
+    dealerCards,
+    dealerValue: handValue(dealerCards),
+    status: row.status,
+    startedAt: row.startedAt,
+    completedAt: row.completedAt,
+    players: row.players.map((player) => {
+      const bet = Number(player.bet);
+      const payout = Number(player.payout);
+      return {
+        userId: player.userId,
+        cards: jsonToCards(player.cards),
+        bet,
+        result: (player.result ?? null) as BlackjackSettleOutcome | null,
+        payout,
+        net: payout - bet,
+      };
+    }),
   };
 }
 

@@ -330,6 +330,72 @@ export function blackjackSeatName(seat: BlackjackSeatView): string {
   return profile.nickname ? `${profile.fullName} (${profile.nickname})` : profile.fullName;
 }
 
+/** XB-06 — one player in a settled hand, as the history API returns it. */
+export interface BlackjackHistoryPlayer {
+  userId: string;
+  cards: Card[];
+  bet: number;
+  result: BlackjackSettleOutcome | null;
+  payout: number;
+  /** Chips won/lost in the hand: payout - bet. */
+  net: number;
+  user: BlackjackProfile | null;
+}
+
+/** XB-06 — one settled hand in the table history (newest first). */
+export interface BlackjackHandHistoryEntry {
+  id: string;
+  tableId: string;
+  handNumber: number;
+  dealerUserId: string;
+  dealerCards: Card[];
+  dealerValue: number;
+  status: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  players: BlackjackHistoryPlayer[];
+  dealer: BlackjackProfile | null;
+}
+
+export interface BlackjackHandHistoryPage {
+  hands: BlackjackHandHistoryEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** XB-06 — one row of a hand's action log (BET / DEAL / HIT / STAND / SETTLE). */
+export interface BlackjackHandActionEntry {
+  userId: string;
+  actionType: string;
+  amount: number;
+  sequence: number;
+  createdAt: string | null;
+  user: BlackjackProfile | null;
+}
+
+/** XB-06 — a settled hand replayed in full: cards + the action log. */
+export interface BlackjackHandDetail extends BlackjackHandHistoryEntry {
+  actions: BlackjackHandActionEntry[];
+}
+
+/** XB-06 — personal blackjack stats, counted from settled hands only. */
+export interface BlackjackPlayerStats {
+  userId: string;
+  tableId: string | null;
+  handsPlayed: number;
+  wins: number;
+  losses: number;
+  pushes: number;
+  totalBet: number;
+  totalPayout: number;
+  totalProfit: number;
+  blackjackCount: number;
+  xiBanCount: number;
+  fiveCardCount: number;
+  handsDealt: number;
+}
+
 /**
  * Merge a public hand view (from `blackjack:hand_started` /
  * `blackjack:action_updated` / `blackjack:hand_completed`, broadcast

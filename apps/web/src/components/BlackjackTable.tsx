@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
   BLACKJACK_BETTING_TIMEOUT_MS,
@@ -19,7 +19,10 @@ import {
   myBlackjackPlayer,
   myBlackjackSeat,
   newBettors,
+  type BlackjackHandDetail,
+  type BlackjackHandHistoryPage,
   type BlackjackHandView,
+  type BlackjackPlayerStats,
   type BlackjackProfile,
   type BlackjackSnapshot,
   type BlackjackTableView,
@@ -173,6 +176,12 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
   const [dealing, setDealing] = useState(false);
   const [leftTable, setLeftTable] = useState(false);
   const [leftInfo, setLeftInfo] = useState<string | null>(null);
+  // XB-06 — hand history + personal stats for this table.
+  const [history, setHistory] = useState<BlackjackHandHistoryPage | null>(null);
+  const [stats, setStats] = useState<BlackjackPlayerStats | null>(null);
+  const [expandedHandId, setExpandedHandId] = useState<string | null>(null);
+  const [handDetail, setHandDetail] = useState<BlackjackHandDetail | null>(null);
+  const [detailBusy, setDetailBusy] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
   const joinedRef = useRef(false);
@@ -259,6 +268,57 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
     return () => window.clearInterval(timer);
   }, []);
 
+  /**
+   * XB-06 — history + personal stats for this table. Settled hands
+   * only (the server never lists an open hand), refreshed after every
+   * settle so the panels show real numbers, not the live snapshot.
+   * Failures are silent — the table still works without them.
+   * Declared before the socket effect: the effect's deps list it,
+   * and a `const` declared below the effect would be in TDZ when the
+   * deps array is evaluated during render.
+   */
+  const loadHistoryAndStats = useCallback(async () => {
+    const token = window.localStorage.getItem(TOKEN_KEY);
+    if (token === null) return;
+    try {
+      const historyRes = await fetch(
+        `${API_URL}/api/blackjack/tables/${tableId}/history?limit=10`,
+        { headers: { authorization: `Bearer ${token}` } },
+      );
+      if (historyRes.ok) {
+        const page = (await historyRes.json()) as BlackjackHandHistoryPage;
+        setHistory(page);
+        // Profiles ride along with history entries — fold them into
+        // the seat-name map, so the results banner can name players
+        // even when the profile fetch missed them (live XB-06: the
+        // banner showed "Seat ?" after a settle).
+        setProfiles((prev) => {
+          const next = new Map(prev);
+          for (const entry of page.hands) {
+            if (entry.dealer) next.set(entry.dealer.id, entry.dealer);
+            for (const player of entry.players) {
+              if (player.user) next.set(player.user.id, player.user);
+            }
+          }
+          return next;
+        });
+      }
+    } catch {
+      // History is display-only.
+    }
+    try {
+      const statsRes = await fetch(
+        `${API_URL}/api/blackjack/me/stats?tableId=${tableId}`,
+        { headers: { authorization: `Bearer ${token}` } },
+      );
+      if (statsRes.ok) {
+        setStats((await statsRes.json()) as BlackjackPlayerStats);
+      }
+    } catch {
+      // Stats are display-only.
+    }
+  }, [tableId]);
+
   // Socket lifecycle: connect with the JWT, join the table, and resume
   // with `blackjack:reconnect` when the socket drops and comes back
   // (XB-04). All state updates happen inside socket callbacks, never
@@ -288,6 +348,15 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
       }
       setClockOffsetMs(Date.parse(next.serverTime) - Date.now());
       setSnapshot(next);
+      // XB-06 — a snapshot whose hand just settled is now history:
+      // refresh the panels here too, not only on the
+      // `blackjack:hand_completed` broadcast (found live: the panels
+      // stayed stale after a settle until reload, while the banner —
+      // driven by this same snapshot — updated, so the broadcast had
+      // been missed).
+      if (next.hand?.phase === 'SETTLED' && prevHand?.phase !== 'SETTLED') {
+        void loadHistoryAndStats();
+      }
       // A seat we have no profile for joined — refresh the lobby data.
       const unknown = next.table.seats.some((seat) => !profilesRef.current.has(seat.userId));
       if (unknown) {
@@ -436,6 +505,8 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
             .join(', ')}`,
         );
       }
+      // XB-06 — the settle is now history: refresh the panels below.
+      void loadHistoryAndStats();
     });
 
     socket.on('blackjack:player_disconnected', (payload: unknown) => {
@@ -473,7 +544,9 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
     // `nameOf` reads names through ref mirrors (see above), so the
     // socket stays subscribed while profiles load — re-subscribing on
     // every profile change would drop the live game.
-  }, [tableId]);
+    // `loadHistoryAndStats` is a useCallback over `tableId`, so its
+    // identity only changes with the table (XB-06).
+  }, [tableId, loadHistoryAndStats]);
 
   // The caller's identity (id + role) and chip wallet.
   useEffect(() => {
@@ -500,6 +573,42 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
       ? displayName(profile)
       : `Seat ${tableRef.current?.seats.find((s) => s.userId === userId)?.seatNumber ?? '?'}`;
   }
+
+  async function toggleHandDetail(handId: string) {
+    if (expandedHandId === handId) {
+      setExpandedHandId(null);
+      setHandDetail(null);
+      return;
+    }
+    setExpandedHandId(handId);
+    setHandDetail(null);
+    setDetailBusy(true);
+    const token = window.localStorage.getItem(TOKEN_KEY);
+    if (token === null) {
+      setDetailBusy(false);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_URL}/api/blackjack/tables/${tableId}/history/${handId}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setHandDetail((await res.json()) as BlackjackHandDetail);
+      }
+    } catch {
+      // The row stays collapsed to its summary.
+    } finally {
+      setDetailBusy(false);
+    }
+  }
+
+  // XB-06 — load history + stats once the table is known.
+  // Deferred (like the socket effect's setHasToken): calling the
+  // loader synchronously here would set state inside the effect
+  // (react-hooks/set-state-in-effect).
+  useEffect(() => {
+    void Promise.resolve().then(() => loadHistoryAndStats());
+  }, [loadHistoryAndStats]);
 
   async function restCall(path: string, body: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
     const token = window.localStorage.getItem(TOKEN_KEY);
@@ -1184,6 +1293,159 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
             )}
           </section>
         </aside>
+      </div>
+
+      {/* XB-06 — personal stats + settled-hand history for this table. */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section className="rounded-lg border border-border bg-surface p-4" aria-label="Your stats at this table">
+          <h2 className="mb-2 text-base font-semibold">Your stats at this table</h2>
+          {stats === null ? (
+            <p className="text-sm text-text-muted">Loading your stats…</p>
+          ) : stats.handsPlayed === 0 && stats.handsDealt === 0 ? (
+            <p className="text-sm text-text-muted">
+              No settled hands yet — play a hand and your wins, losses and profit show up here.
+            </p>
+          ) : (
+            <dl className="grid grid-cols-3 gap-2 text-sm">
+              <div>
+                <dt className="text-xs text-text-muted">Hands played</dt>
+                <dd className="tabular font-semibold">{stats.handsPlayed}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Wins / losses / pushes</dt>
+                <dd className="tabular font-semibold">
+                  {stats.wins} / {stats.losses} / {stats.pushes}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Total profit</dt>
+                <dd className={`tabular font-semibold ${stats.totalProfit >= 0 ? 'text-success' : 'text-danger'}`}>
+                  {stats.totalProfit >= 0 ? '+' : ''}
+                  {stats.totalProfit.toLocaleString()}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Blackjack</dt>
+                <dd className="tabular font-semibold">{stats.blackjackCount}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Xì bàn</dt>
+                <dd className="tabular font-semibold">{stats.xiBanCount}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Ngũ linh</dt>
+                <dd className="tabular font-semibold">{stats.fiveCardCount}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Hands dealt</dt>
+                <dd className="tabular font-semibold">{stats.handsDealt}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Total bet</dt>
+                <dd className="tabular font-semibold">{stats.totalBet.toLocaleString()}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Total payout</dt>
+                <dd className="tabular font-semibold">{stats.totalPayout.toLocaleString()}</dd>
+              </div>
+            </dl>
+          )}
+        </section>
+
+        <section className="rounded-lg border border-border bg-surface p-4" aria-label="Hand history">
+          <h2 className="mb-2 text-base font-semibold">Hand history</h2>
+          {history === null ? (
+            <p className="text-sm text-text-muted">Loading history…</p>
+          ) : history.hands.length === 0 ? (
+            <p className="text-sm text-text-muted">No settled hands yet — finished hands show up here.</p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {history.hands.map((entry) => {
+                const expanded = expandedHandId === entry.id;
+                return (
+                  <li key={entry.id} className="rounded-md border border-border bg-surface-raised p-3">
+                    <button
+                      type="button"
+                      onClick={() => void toggleHandDetail(entry.id)}
+                      className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+                      aria-expanded={expanded}
+                    >
+                      <span className="text-sm font-medium">
+                        Hand {entry.handNumber} · Dealer {entry.dealer ? displayName(entry.dealer) : nameOf(entry.dealerUserId)}
+                        {entry.dealerValue > 0 ? ` · ${entry.dealerValue}` : ''}
+                      </span>
+                      <span className="text-xs text-text-muted">
+                        {entry.completedAt !== null
+                          ? new Date(entry.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                          : ''}
+                        {' · '}
+                        {expanded ? 'Hide replay' : 'Replay'}
+                      </span>
+                    </button>
+                    <p className="mt-1 text-sm text-text-muted">
+                      {entry.players
+                        .map(
+                          (player) =>
+                            `${player.user ? displayName(player.user) : nameOf(player.userId)} ${player.net >= 0 ? '+' : ''}${player.net.toLocaleString()}${player.result !== null ? ` (${blackjackOutcomeLabel(player.result)})` : ''}`,
+                        )
+                        .join(', ')}
+                    </p>
+                    {expanded && (
+                      <div className="mt-3 border-t border-border pt-3">
+                        {detailBusy || handDetail === null ? (
+                          <p className="text-sm text-text-muted">Loading replay…</p>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span className="text-xs text-text-muted">
+                                Dealer {handDetail.dealer ? displayName(handDetail.dealer) : nameOf(handDetail.dealerUserId)} · {handDetail.dealerValue}
+                              </span>
+                              <span className="flex gap-1">
+                                {handDetail.dealerCards.map((card, i) => (
+                                  <CardView key={`history-dealer-${i}`} card={card} />
+                                ))}
+                              </span>
+                            </div>
+                            {handDetail.players.map((player) => (
+                              <div key={player.userId} className="mt-2 flex flex-wrap items-center gap-3">
+                                <span className="text-xs text-text-muted">
+                                  {player.user ? displayName(player.user) : nameOf(player.userId)} · bet{' '}
+                                  {player.bet.toLocaleString()} ·{' '}
+                                  {player.result !== null ? blackjackOutcomeLabel(player.result) : '—'} ·{' '}
+                                  {player.net >= 0 ? '+' : ''}
+                                  {player.net.toLocaleString()}
+                                </span>
+                                <span className="flex gap-1">
+                                  {player.cards.map((card, i) => (
+                                    <CardView key={`history-${player.userId}-${i}`} card={card} />
+                                  ))}
+                                </span>
+                              </div>
+                            ))}
+                            <ul className="mt-3 flex flex-col gap-1">
+                              {handDetail.actions.map((action) => (
+                                <li key={action.sequence} className="text-xs text-text-muted">
+                                  #{action.sequence} {action.user ? displayName(action.user) : nameOf(action.userId)} ·{' '}
+                                  {action.actionType}
+                                  {action.amount > 0 ? ` ${action.amount.toLocaleString()}` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {history !== null && history.total > history.hands.length && (
+            <p className="mt-2 text-xs text-text-muted">
+              Showing the latest {history.hands.length} of {history.total} settled hands.
+            </p>
+          )}
+        </section>
       </div>
     </div>
   );

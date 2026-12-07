@@ -896,6 +896,37 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           console.error(
             `[xb-04] failed to persist settle for hand ${next.handNumber} at table ${tableId}: ${persisted.reason}`,
           );
+        } else if (!persisted.alreadySettled && audit) {
+          // XB-06 — the settle is the last chip move of a hand, so it
+          // closes the ledger: join / leave / topup / bet already have
+          // audit rows, and this one records every payout + the
+          // dealer net. Best-effort (a replayed settle moves no chips
+          // and writes no second row).
+          try {
+            await audit.write({
+              actorId: 'system',
+              action: 'blackjack.hand.settle',
+              entity: 'BlackjackHand',
+              entityId: next.handId,
+              detail: {
+                tableId,
+                handNumber: next.handNumber,
+                dealerUserId: next.dealerUserId,
+                dealerNet: dealerNet(next),
+                players: next.players.map((player) => ({
+                  userId: player.userId,
+                  bet: player.bet,
+                  outcome: player.result,
+                  payout: player.payout,
+                })),
+              },
+            });
+          } catch (error) {
+            console.error(
+              `[xb-06] failed to audit settle for hand ${next.handNumber} at table ${tableId}:`,
+              error,
+            );
+          }
         }
       } catch (error) {
         console.error(

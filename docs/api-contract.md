@@ -528,6 +528,37 @@ the hand is created, and stored on the hand + the table. Chip
 conservation: wallets + seats + bets held in open hands always sum to
 the total starting wallets (10,000 per user).
 
+**XB-06 implemented (2026-12-08):** the chip ledger is complete — a
+settle writes audit `blackjack.hand.settle` (actor `system`, entity
+`BlackjackHand`, `{ tableId, handNumber, dealerUserId, dealerNet,
+players: [{ userId, bet, outcome, payout }] }`), next to the join /
+leave / topup / bet rows, so every chip move has an audit row.
+Settling an already-SETTLED hand moves no chips and writes no second
+audit row (idempotent, XB-04).
+
+**`GET /api/blackjack/tables/:id/history`** — settled hands at one
+table, newest first, paginated (`limit` 1–100, default 20; `offset` ≥
+0, default 0; invalid → 400 `validation_error`). 200
+`{ "hands": [<settled hand with dealerCards, dealerValue, players
+(bet, cards, result, payout, net) + profiles>], "total", "limit",
+"offset" }`. Only SETTLED hands appear — cards are revealed only at
+settle. Unknown table → 404.
+
+**`GET /api/blackjack/tables/:id/history/:handId`** — replay one
+settled hand in full: the hand above plus `actions` (BET / DEAL / HIT
+/ STAND / SETTLE rows in `sequence` order, with profiles). Unknown
+table or hand — or a hand that has not settled yet — → 404, so live
+cards never leak through this endpoint.
+
+**`GET /api/blackjack/me/stats`** — the caller's personal blackjack
+stats from settled hands only: `{ "userId", "tableId" (null = all
+tables), "handsPlayed", "wins", "losses", "pushes", "totalBet",
+"totalPayout", "totalProfit", "blackjackCount", "xiBanCount",
+"fiveCardCount", "handsDealt" }`. Wins count blackjack / xì bàn / ngũ
+linh / normal wins; the dealer never bets, so hands they dealt are
+`handsDealt`, not `handsPlayed`. `?tableId=` scopes the stats to one
+table (unknown table → 404).
+
 ## 2. WebSocket events (Socket.IO)
 
 **WS-01 implemented (2026-12-05):** the Socket.IO gateway runs on the

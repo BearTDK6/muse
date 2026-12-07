@@ -1805,6 +1805,31 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   có nút đóng trong UI (scope XB-08), đã dọn trực tiếp DB; dữ liệu
   test đã dọn (ví về 10.000, 0 bàn, 0 ván).
 
+### XB-06 — [Muse] Chip + lịch sử ván xì rách
+- Status: dev-done (2026-12-08) — Issue GitHub #71 (đã đóng); QA issue sẽ ghi sau khi tạo trên GitHub.
+- Đã làm: store thêm `listHandHistory` / `getHandDetail` /
+  `playerStats` (cả in-memory + Prisma; chỉ ván SETTLED mới vào lịch
+  sử, ván đang mở trả 404 để không lộ bài); route mới
+  `GET /api/blackjack/tables/:id/history` (phân trang limit 1–100, mặc
+  định 20), `GET .../history/:handId` (replay + action log theo
+  sequence), `GET /api/blackjack/me/stats` (`?tableId=` tùy chọn);
+  gateway ghi audit `blackjack.hand.settle` (actor `system`, chỉ khi
+  settle thật — replay không ghi thêm), hoàn thiện sổ cái chip
+  (join/leave/topup/bet/settle đều có audit row); in-memory store nay
+  ghi cả action BET (khớp Prisma). Web: panel "Your stats at this
+  table" + "Hand history" (10 ván mới nhất, bấm để replay bài +
+  action log) trong `BlackjackTable.tsx`, refresh sau mỗi settle.
+  Test mới `apps/server/test/blackjack-06.test.ts` (2 test).
+- Kiểm chứng dev: `npm test` 652/652; lint 0 errors (2 warning
+  `<img>` đã biết); typecheck pass; `next build` pass. Bảo toàn chip
+  40.000 (4 người) qua join/bet/settle/leave; settle lại không động
+  chip + không thêm lịch sử; stats đúng từng người (bob xì dách +400,
+  carol −200 rồi +200 → 0).
+- Lưu ý cho QA: chưa xử lý khôi phục ván dở khi server restart giữa
+  ván (ván PLAYING trong DB sẽ kẹt, cược giữ trong ván) — settle
+  idempotent đã có, nhưng restart-recovery là việc riêng, chưa thuộc
+  scope XB-06.
+
 ## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
 
 Nguyen chốt 2026-12-07 ~22:22 +07: thêm gameshow "Vua Tiếng Việt – Đại

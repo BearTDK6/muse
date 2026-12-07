@@ -116,12 +116,28 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   nhà cái (4♥ 6♠ hiện "4") — nay giữ tổng riêng đến khi lật bài.
 
 ### XB-06 — Chip + lịch sử ván xì rách — Issue #71
-- Status: todo.
+- Status: dev-done (QA issue sẽ ghi sau khi tạo trên GitHub).
 - Nối ví chip chung: buy-in/rời bàn (XB-03) và settle từng ván (XB-04)
   đều ghi giao dịch rõ ràng, không để chip âm, không mất chip khi server
   restart giữa ván (settle idempotent). Lịch sử ván:
   `GET /api/blackjack/tables/:id/history` + xem lại một ván. Thống kê cá
   nhân: số ván, thắng/thua/hòa, tổng lời/lỗ, số lần xì dách/ngũ linh.
+- Dev 2026-12-08: store thêm `listHandHistory` / `getHandDetail` /
+  `playerStats` (cả in-memory + Prisma; chỉ ván SETTLED mới vào lịch
+  sử, ván đang mở trả 404 để không lộ bài); route mới
+  `GET /api/blackjack/tables/:id/history` (phân trang limit 1–100, mặc
+  định 20), `GET .../history/:handId` (replay + action log theo
+  sequence), `GET /api/blackjack/me/stats` (`?tableId=` tùy chọn);
+  gateway ghi audit `blackjack.hand.settle` (actor `system`, chỉ khi
+  settle thật — replay không ghi thêm); in-memory store nay ghi cả
+  action BET (khớp Prisma). Web: panel "Your stats at this table" +
+  "Hand history" (10 ván mới nhất, bấm để replay bài + action log) ở
+  `BlackjackTable.tsx`, refresh sau mỗi settle. Test mới
+  `blackjack-06.test.ts` (2 test): 2 ván (1 qua WS + 1 qua store),
+  bảo toàn chip 40.000 qua join/bet/settle/leave, settle lại không
+  động chip + không thêm lịch sử, stats đúng từng người, audit settle
+  đủ chi tiết. `npm test` 652/652, lint 0 errors, typecheck pass,
+  `next build` pass.
 
 ### XB-07 — Bảng xếp hạng xì rách riêng — Issue #72
 - Status: todo.

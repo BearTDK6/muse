@@ -6,9 +6,13 @@ import { bearerToken, isWhitelisted, signJwt, verifyJwt, type AuthConfig } from 
 import {
   InMemoryBlackjackTableStore,
   toPublicBlackjackHand,
+  toPublicBlackjackHandDetail,
+  toPublicBlackjackHistoryEntry,
   toPublicBlackjackTable,
   validateBlackjackTableCreate,
   validateChipAmount,
+  type BlackjackHandDetail,
+  type BlackjackHandHistoryEntry,
   type BlackjackTableRecord,
   type BlackjackTableStore,
 } from './blackjack.ts';
@@ -419,6 +423,33 @@ export function createAppServer(config: AppConfig): Server {
       seats.push({ ...seat, user: player ? toPublicProfile(player) : null });
     }
     return { ...publicTable, seats };
+  }
+
+  /** XB-06 — a history entry with the dealer + each player's profile attached. */
+  async function enrichBlackjackHistoryEntry(
+    entry: BlackjackHandHistoryEntry,
+  ): Promise<Record<string, unknown>> {
+    const base = toPublicBlackjackHistoryEntry(entry);
+    const dealer = await users.findById(entry.dealerUserId);
+    const players: Array<Record<string, unknown>> = [];
+    for (const player of entry.players) {
+      const user = await users.findById(player.userId);
+      players.push({ ...player, user: user ? toPublicProfile(user) : null });
+    }
+    return { ...base, dealer: dealer ? toPublicProfile(dealer) : null, players };
+  }
+
+  /** XB-06 — a hand detail with profiles on the dealer, the players and the action log. */
+  async function enrichBlackjackHandDetail(
+    entry: BlackjackHandDetail,
+  ): Promise<Record<string, unknown>> {
+    const base = await enrichBlackjackHistoryEntry(entry);
+    const actions: Array<Record<string, unknown>> = [];
+    for (const action of (toPublicBlackjackHandDetail(entry).actions as Array<Record<string, unknown>>)) {
+      const user = await users.findById(action.userId as string);
+      actions.push({ ...action, user: user ? toPublicProfile(user) : null });
+    }
+    return { ...base, actions };
   }
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -2056,6 +2087,101 @@ export function createAppServer(config: AppConfig): Server {
           bet: result.bet,
           replayed: result.replayed,
         });
+        return;
+      }
+
+      // GET /api/blackjack/tables/:id/history — XB-06: settled hands at
+      // one table, newest first, paginated (`limit` 1–100, default 20;
+      // `offset` >= 0, default 0). Only SETTLED hands appear — cards
+      // are revealed only at settle. Any authenticated user; unknown
+      // table → 404.
+      const blackjackHistoryMatch =
+        req.method === 'GET'
+          ? /^\/api\/blackjack\/tables\/([^/]+)\/history$/.exec(url.pathname)
+          : null;
+      if (blackjackHistoryMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const table = await blackjack.findById(blackjackHistoryMatch[1]!);
+        if (!table) {
+          sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          return;
+        }
+        const limitRaw = url.searchParams.get('limit');
+        const offsetRaw = url.searchParams.get('offset');
+        const limit = limitRaw === null ? 20 : Number(limitRaw);
+        const offset = offsetRaw === null ? 0 : Number(offsetRaw);
+        if (
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > MAX_ADMIN_LIST_LIMIT ||
+          !Number.isInteger(offset) ||
+          offset < 0
+        ) {
+          sendJson(res, 400, {
+            error: 'validation_error',
+            message: 'limit must be an integer between 1 and 100 and offset a non-negative integer',
+          });
+          return;
+        }
+        const page = await blackjack.listHandHistory(table.id, limit, offset);
+        const hands: Array<Record<string, unknown>> = [];
+        for (const hand of page.hands) hands.push(await enrichBlackjackHistoryEntry(hand));
+        sendJson(res, 200, { hands, total: page.total, limit: page.limit, offset: page.offset });
+        return;
+      }
+
+      // GET /api/blackjack/tables/:id/history/:handId — XB-06: replay
+      // one settled hand in full (cards, bets, results, action log).
+      // Unknown table or hand — or a hand that has not settled yet —
+      // → 404, so live cards never leak through this endpoint.
+      const blackjackHandDetailMatch =
+        req.method === 'GET'
+          ? /^\/api\/blackjack\/tables\/([^/]+)\/history\/([^/]+)$/.exec(url.pathname)
+          : null;
+      if (blackjackHandDetailMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const table = await blackjack.findById(blackjackHandDetailMatch[1]!);
+        if (!table) {
+          sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          return;
+        }
+        const detail = await blackjack.getHandDetail(table.id, blackjackHandDetailMatch[2]!);
+        if (!detail) {
+          sendJson(res, 404, { error: 'not_found', message: 'Blackjack hand not found' });
+          return;
+        }
+        sendJson(res, 200, await enrichBlackjackHandDetail(detail));
+        return;
+      }
+
+      // GET /api/blackjack/me/stats — XB-06: the caller's personal
+      // blackjack stats from settled hands (hands, wins/losses/pushes,
+      // total profit, blackjack / xì bàn / ngũ linh counts, hands
+      // dealt). `?tableId=` scopes the stats to one table (unknown
+      // table → 404); without it the stats cover every table.
+      if (req.method === 'GET' && url.pathname === '/api/blackjack/me/stats') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer token is required' });
+          return;
+        }
+        const tableId = url.searchParams.get('tableId');
+        if (tableId !== null) {
+          const table = await blackjack.findById(tableId);
+          if (!table) {
+            sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+            return;
+          }
+        }
+        sendJson(res, 200, await blackjack.playerStats(caller.id, tableId ?? undefined));
         return;
       }
 
