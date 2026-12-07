@@ -31,7 +31,7 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-01 — Tab mới + Welcome + Setup — Issue #79
 
-- Status: **dev-done** (2026-12-07) — xem `docs/task-breakdown.md`.
+- Status: **qa-passed** (2026-12-08) — dev commit `7249a30`, QA issue #85 đã đóng.
 - Route `apps/web/src/app/tet/page.tsx` (pattern `connection()` +
   `<Suspense>` như dashboard) + tab "Tết 2027" trong `SiteNav`.
 - Component `apps/web/src/components/TetGame.tsx`: Welcome (tiêu đề,
@@ -44,6 +44,13 @@ project riêng. Issue GitHub #79..#83.
   validate / serialize / parse setup (localStorage key `tet-setup-v1`,
   TET-02 khôi phục cùng key), cấu hình 5 vòng (`TET_ROUNDS`, 30 câu,
   650 điểm cơ bản). Test mới `apps/web/test/tet-01.test.ts` (13 test).
+  QA (2026-12-08, issue #85, **ĐẠT**): `npm test` 428/428 (gồm 13 kiểm
+  chứng biên độc lập `qa-tet01-checks.test.ts`, giữ lại làm regression),
+  lint 0 errors, typecheck pass, `next build` pass; live bằng trình
+  duyệt thật: nav → Welcome → Setup → màn sẵn sàng, trùng tên bị từ
+  chối, refresh khôi phục setup, Dashboard/Tournaments không đổi.
+  localStorage hỏng: `parseSetup` trả null, component giữ tên mặc định
+  (code + unit test — trình duyệt QA không có DevTools console).
 
 ### TET-02 — Game engine (state machine, timer, tính điểm) — Issue #80
 

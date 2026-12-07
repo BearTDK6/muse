@@ -1747,8 +1747,8 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
 #79..#83).
 
 ### TET-01 — [Muse] Tab mới + Welcome + Setup
-- Status: **dev-done** (2026-12-07) — Issue GitHub #79 (đã đóng);
-  QA issue #85 đang mở.
+- Status: **qa-passed** (2026-12-08) — Issue GitHub #79 (đã đóng);
+  QA issue #85 đã đóng (QA ĐẠT).
 - Đã làm: route `apps/web/src/app/tet/page.tsx` (pattern `connection()`
   + `<Suspense>` như dashboard) + tab "Tết 2027" trong `SiteNav`;
   component `TetGame.tsx` (Welcome đỏ–vàng → Setup tên 2 đội/MC →
@@ -1759,4 +1759,14 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   localStorage key `tet-setup-v1`, cấu hình 5 vòng); test mới
   `apps/web/test/tet-01.test.ts` (13 test). Kiểm chứng: `npm test`
   415/415, lint 0 errors, typecheck pass, `next build` pass (route
-  `/tet` có trong danh sách route).
+  `/tet` có trong danh sách route). QA (2026-12-08, issue #85, ĐẠT):
+  `npm test` 428/428 (gồm 13 kiểm chứng biên độc lập
+  `qa-tet01-checks.test.ts`, giữ lại làm regression), lint 0 errors,
+  typecheck pass, `next build` pass; live bằng trình duyệt thật: nav →
+  Welcome → Setup (đúng tên mặc định, luật đủ 5 vòng) → màn sẵn sàng,
+  trùng tên bị từ chối, refresh khôi phục setup đã lưu,
+  Dashboard/Tournaments không đổi giao diện. localStorage hỏng được
+  `parseSetup` trả null và component giữ tên mặc định (kiểm chứng bằng
+  code + unit test — trình duyệt QA không có DevTools console để ghi
+  trực tiếp); mục "Tết 2027" có trong cả sidebar desktop và top bar
+  mobile (cùng `NAV_ITEMS`).
