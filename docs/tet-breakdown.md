@@ -37,7 +37,7 @@ project riêng. Issue GitHub #79..#83.
 - Component `apps/web/src/components/TetGame.tsx`: Welcome (tiêu đề,
   nền đỏ đậm ánh vàng, nút BẮT ĐẦU + xem luật chơi) → Setup (tên 2 đội,
   mặc định "Đội Mâm Ngũ Quả" / "Đội Bánh Chưng", tên MC không bắt buộc)
-  → màn sẵn sàng (lobby placeholder — sân khấu ở TET-04). Tab yêu cầu
+  → màn sẵn sàng (nút "Bắt đầu trận đấu" mở sân khấu TET-04). Tab yêu cầu
   đăng nhập như các tab khác (hiện form SignIn khi chưa có `cpc_token`).
 - Theme đỏ–vàng scoped: `TetGame.module.css` (không chạm token poker).
 - Lib thuần `apps/web/src/lib/tet/setup.ts`: tên mặc định, normalize /
@@ -126,12 +126,62 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-04 — Sân khấu (stage UI) — Issue #82
 
-- Status: **todo**.
-- Màn hình sân khấu: tên game + vòng, bảng điểm 2 đội, thẻ câu hỏi,
-  đồng hồ đếm ngược, hiệu ứng đúng/sai, animation chuyển câu/vòng, màn
-  tổng kết vòng, màn chung kết công bố "VUA TIẾNG VIỆT 2027" (pháo giấy
-  CSS); fullscreen; tối ưu 1920x1080; không lộ đáp án trước khi MC mở;
-  âm thanh đúng/sai/chiến thắng bằng Web Audio API tổng hợp.
+- Status: **dev-done** (2026-12-08) — QA issue #88 (chờ QA).
+- Component `apps/web/src/components/TetStage.tsx` (presentational, chỉ
+  đọc `TetGameState`): tên game + vòng, bảng điểm 2 đội (đội dẫn đầu
+  viền vàng, đội đang trả lời viền sáng), thẻ câu hỏi theo từng loại
+  (V1 câu hỏi mở, V2 ô chữ xáo trộn, V3 gợi ý SVG nội tuyến, V4/V5
+  4 lựa chọn), đồng hồ đếm ngược lớn + thanh tiến trình (đỏ nhấp nháy
+  ≤ 3 giây), hiệu ứng đúng (viền xanh + flash) / sai (rung), animation
+  chuyển câu (`fadeSlideIn`, key theo `question.id`), màn tổng kết
+  vòng (điểm từng đội + delta vòng + đội dẫn đầu + vòng tiếp theo),
+  màn chung kết công bố "VUA TIẾNG VIỆT 2027" + tên đội thắng + pháo
+  giấy CSS (48 mảnh, vị trí xác định — không `Math.random`).
+- **Đáp án không bao giờ lộ trước khi MC mở:** stage chỉ render đáp
+  án / giải thích / highlight lựa chọn đúng khi `phase` là
+  `answerReveal`/`scoring` (`isAnswerRevealed` trong
+  `apps/web/src/lib/tet/stage.ts`); cược V5 không hiện trên sân khấu.
+- Âm thanh đúng/sai/chiến thắng bằng Web Audio API tổng hợp
+  (`apps/web/src/lib/tet/sound.ts`: arpeggio đúng C5–C6, buzz sai
+  A3→G3, fanfare thắng 6 nốt; schedule thuần để test được,
+  `playTetSound` no-op khi không có `AudioContext`, không throw);
+  phát 1 lần mỗi lần chuyển phase (`soundForTransition`), có nút
+  bật/tắt âm thanh.
+- Fullscreen: nút "Toàn màn hình" gọi
+  `document.documentElement.requestFullscreen()` /
+  `exitFullscreen()`, theo dõi `fullscreenchange`; tối ưu 1920×1080
+  bằng `clamp()` (chữ câu hỏi tới 2.75rem, đồng hồ tới 4.5rem).
+- `TetGame.tsx` nối stage vào màn "stage": khôi phục trận đang dở từ
+  localStorage `tet-game-v1` (khớp setup) hoặc tạo mới, tick 100 ms
+  (đồng hồ + tự hết giờ khi deadline qua), lưu trận mỗi lần đổi state.
+- `apps/web/src/components/TetHostControls.tsx` — điều khiển MC **tạm**
+  (TET-05 thay bằng panel đầy đủ): các nút gọi đúng 1 transition
+  engine mỗi lần (hiện câu, chạy/dừng đồng hồ, giành quyền/chọn đội,
+  đúng/sai, mở đáp án, chốt điểm, hoàn tác, câu/vòng tiếp theo, cược
+  V5, kết thúc, chơi lại), thu gọn được, hiện đáp án "chỉ MC thấy".
+- Test mới `apps/web/test/tet-04.test.ts` (22 test): schedule âm thanh,
+  countdown, `timerFraction`, gating đáp án, `stageOutcome`,
+  `soundForTransition` (không phát trùng), delta vòng, tên đội
+  thắng/dẫn đầu, confetti xác định. Kiểm chứng: `npm test` 536/536,
+  lint 0 errors (2 warning cũ), typecheck pass, `next build` pass
+  (route `/tet`).
+- Live bằng trình duyệt thật (2026-12-08 ~01:15–01:24 +07, tunnel
+  `3ab53f90699510.app.lhr.life`): đăng nhập nguyen@pokerclub.demo OK;
+  chơi trọn 30 câu qua 5 vòng — V1 10 câu (100–0), V2 xáo chữ
+  (200–0), V3 SVG hint (300–0), V4 trắc nghiệm (390–30), V5 cược
+  (490–0) → màn "VUA TIẾNG VIỆT 2027" + confetti; đồng hồ đếm đúng
+  mọi vòng, không rò đáp án trước khi mở, highlight lựa chọn đúng
+  chỉ sau khi mở. Hai mục **không xác minh được bằng trình duyệt
+  headless** (kiểm chứng bằng code, để QA thử trên trình duyệt thật):
+  (a) nút "Kết thúc trận đấu" dùng `window.confirm` — hộp thoại
+  native bị headless tự đóng nên không thấy; kết thúc trận vẫn đạt
+  được bằng cách chơi hết V5 (gameOver tự nhiên); TET-05 sẽ dùng
+  hộp thoại xác nhận trong trang thay cho `window.confirm`;
+  (b) fullscreen — bấm không lỗi nhưng headless không chuyển màn
+  hình thật. Hai quan sát của trình duyệt KHÔNG phải lỗi (đúng luật
+  TET-02 đã QA): V4 chỉ đội được chỉ định mới giành quyền được
+  (luân phiên A/B), và V5 điểm chỉ đến từ cược (cược 0 → 0 điểm,
+  không cộng 40 điểm cơ bản).
 
 ### TET-05 — Bảng điều khiển MC (host panel) — Issue #83
 

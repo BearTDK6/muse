@@ -2,7 +2,18 @@
 
 import { useEffect, useState } from 'react';
 import SignIn from './SignIn';
+import TetHostControls from './TetHostControls';
+import TetStage from './TetStage';
 import { TOKEN_KEY } from '../lib/session';
+import {
+  TET_GAME_STORAGE_KEY,
+  createGame,
+  expireTimer,
+  parseGame,
+  serializeGame,
+  timerExpired,
+  type TetGameState,
+} from '../lib/tet/engine';
 import {
   TET_ROUNDS,
   TET_SETUP_STORAGE_KEY,
@@ -15,7 +26,7 @@ import {
 } from '../lib/tet/setup';
 import styles from './TetGame.module.css';
 
-type Screen = 'loading' | 'signedOut' | 'welcome' | 'setup' | 'ready';
+type Screen = 'loading' | 'signedOut' | 'welcome' | 'setup' | 'ready' | 'stage';
 
 function Rules() {
   return (
@@ -59,8 +70,9 @@ function Rules() {
  * other tabs (the `cpc_token` JWT): signed-out visitors get the SignIn
  * form, exactly like the dashboard. The game itself needs no separate
  * player accounts. Setup is saved to localStorage so TET-02's engine
- * can pick it up; the stage UI lands in TET-04, so the "ready" screen
- * is a lobby placeholder for now.
+ * can pick it up; TET-04 wires the stage in — the "ready" screen now
+ * starts the game on the stage, and the running game is saved under
+ * `tet-game-v1` so a refresh restores it.
  */
 export default function TetGame() {
   const [screen, setScreen] = useState<Screen>('loading');
@@ -70,6 +82,54 @@ export default function TetGame() {
   const [mcName, setMcName] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   const [saved, setSaved] = useState<TetSetup>(defaultSetup());
+  // TET-04 — the running game on the stage (persisted to localStorage
+  // so a refresh restores it; see the effect below).
+  const [game, setGame] = useState<TetGameState | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // 100 ms tick while the stage is open: drives the countdown and
+  // expires a timer whose deadline passed (e.g. while the tab was
+  // in the background).
+  useEffect(() => {
+    if (screen !== 'stage') return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      setGame((current) => {
+        if (current === null) return current;
+        if (current.phase === 'timerRunning' && timerExpired(current.timer, now)) {
+          return expireTimer(current, now);
+        }
+        return current;
+      });
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [screen]);
+
+  // Persist the running game on every change (refresh restores it).
+  useEffect(() => {
+    if (game === null) return;
+    window.localStorage.setItem(TET_GAME_STORAGE_KEY, serializeGame(game));
+  }, [game]);
+
+  // Track fullscreen state (the stage's fullscreen button toggles it).
+  useEffect(() => {
+    function onFullscreenChange() {
+      setIsFullscreen(document.fullscreenElement !== null);
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement !== null) {
+      void document.exitFullscreen().catch(() => undefined);
+      return;
+    }
+    void document.documentElement.requestFullscreen().catch(() => undefined);
+  }
 
   useEffect(() => {
     const token = window.localStorage.getItem(TOKEN_KEY);
@@ -113,6 +173,28 @@ export default function TetGame() {
     setSaved(setup);
     setErrors([]);
     setScreen('ready');
+  }
+
+  function startGame() {
+    // Restore the saved game when it matches this setup (a refresh
+    // mid-game picks up where it left off); otherwise start fresh.
+    const stored = parseGame(
+      window.localStorage.getItem(TET_GAME_STORAGE_KEY),
+      Date.now(),
+    );
+    const sameSetup =
+      stored !== null &&
+      stored.setup.teamA === saved.teamA &&
+      stored.setup.teamB === saved.teamB &&
+      stored.setup.mcName === saved.mcName;
+    setGame(sameSetup && stored !== null ? stored : createGame(saved));
+    setScreen('stage');
+  }
+
+  function transitionGame(
+    fn: (state: TetGameState, now: number) => TetGameState,
+  ) {
+    setGame((current) => (current === null ? current : fn(current, Date.now())));
   }
 
   if (screen === 'loading') {
@@ -279,10 +361,13 @@ export default function TetGame() {
             )}
           </div>
           <p className={`${styles.subtitle} max-w-xl text-sm leading-relaxed`}>
-            Thiết lập đã lưu — sân khấu, câu hỏi và bảng điều khiển MC sẽ có
-            trong các task TET-02 đến TET-05.
+            Thiết lập đã lưu — bấm “Bắt đầu trận đấu” để lên sân khấu. Trận
+            đấu được lưu tự động, làm mới trang cũng không mất.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
+            <button type="button" className={styles.goldButton} onClick={startGame}>
+              Bắt đầu trận đấu
+            </button>
             <button type="button" className={styles.ghostButton} onClick={startSetup}>
               Chỉnh lại đội
             </button>
@@ -294,6 +379,24 @@ export default function TetGame() {
               Về màn chào mừng
             </button>
           </div>
+        </div>
+      )}
+
+      {screen === 'stage' && game !== null && (
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+          <TetStage
+            state={game}
+            nowMs={nowMs}
+            soundEnabled={soundEnabled}
+            isFullscreen={isFullscreen}
+            onToggleSound={() => setSoundEnabled((value) => !value)}
+            onToggleFullscreen={toggleFullscreen}
+          />
+          <TetHostControls
+            state={game}
+            onTransition={transitionGame}
+            onLeaveStage={() => setScreen('ready')}
+          />
         </div>
       )}
     </div>

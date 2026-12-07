@@ -1832,3 +1832,31 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   sai câu thơ ("Năm mới thắng lợi mới"); đã sửa theo đúng câu trong
   bài thơ chúc Tết Giáp Ngọ 1954 của Hồ Chí Minh ("Năm mới, thắng
   lợi càng mới, thành công càng nhiều").
+
+### TET-04 — [Muse] Sân khấu (stage UI)
+- Status: **dev-done** (2026-12-08) — Issue GitHub #82 (đã đóng);
+  QA issue #88 (chờ QA).
+- Đã làm: component `TetStage.tsx` (tên game + vòng, bảng điểm 2 đội,
+  thẻ câu hỏi theo từng loại, đồng hồ đếm ngược + thanh tiến trình,
+  hiệu ứng đúng/sai, animation chuyển câu, màn tổng kết vòng, màn
+  chung kết "VUA TIẾNG VIỆT 2027" + pháo giấy CSS); đáp án chỉ hiện
+  ở `answerReveal`/`scoring`, cược V5 không hiện trên sân khấu; âm
+  thanh đúng/sai/chiến thắng bằng Web Audio API tổng hợp
+  (`sound.ts`); fullscreen + tối ưu 1920×1080 (`clamp()`); `TetGame`
+  nối stage (khôi phục trận từ localStorage `tet-game-v1`, tick
+  100 ms, lưu trận mỗi lần đổi state); `TetHostControls.tsx` —
+  điều khiển MC tạm (TET-05 thay bằng panel đầy đủ); lib thuần
+  `stage.ts` (countdown, gating đáp án, âm thanh theo transition,
+  delta vòng, confetti xác định); test mới `apps/web/test/tet-04.test.ts`
+  (22 test). Kiểm chứng: `npm test` 536/536, lint 0 errors (2 warning
+  cũ), typecheck pass, `next build` pass (route `/tet`).
+- Live bằng trình duyệt thật (2026-12-08 ~01:15–01:24 +07): chơi trọn
+  30 câu qua 5 vòng — V1 100–0, V2 200–0, V3 300–0, V4 390–30, V5
+  490–0 → màn "VUA TIẾNG VIỆT 2027" + confetti; đồng hồ đếm đúng,
+  không rò đáp án trước khi mở, highlight lựa chọn đúng chỉ sau khi
+  mở. Hai mục không xác minh được bằng trình duyệt headless (kiểm
+  chứng bằng code, để QA thử trên trình duyệt thật): hộp thoại
+  `window.confirm` của nút "Kết thúc trận đấu" và fullscreen.
+  Hai quan sát của trình duyệt không phải lỗi (đúng luật TET-02 đã
+  QA): V4 chỉ đội được chỉ định mới giành quyền được, và V5 điểm
+  chỉ đến từ cược.
