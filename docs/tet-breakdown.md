@@ -198,7 +198,7 @@ project riêng. Issue GitHub #79..#83.
 ### TET-05 — Bảng điều khiển MC (host panel) — Issue #83
 
 - Status: **dev-done** (2026-12-08) — Issue GitHub #83 (đã đóng);
-  QA issue #TBD (chờ QA).
+  QA issue #89 (chờ QA).
 - Panel MC thu gọn được trong tab `/tet`: chọn câu, bắt đầu/dừng/reset
   timer, chọn đội trả lời, mở đáp án, xác nhận đúng/sai + cộng điểm,
   chuyển quyền/cướp lượt, chuyển câu/vòng, kết thúc game; hoàn tác lần

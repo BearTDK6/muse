@@ -1885,7 +1885,7 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
 
 ### TET-05 — [Muse] Bảng điều khiển MC (host panel)
 - Status: **dev-done** (2026-12-08) — Issue GitHub #83 (đã đóng);
-  QA issue #TBD (chờ QA).
+  QA issue #89 (chờ QA).
 - Đã làm: viết lại `TetHostControls.tsx` thành panel MC đầy đủ
   (bộ chọn câu hỏi theo vòng, điều khiển đồng hồ + reset timer, chọn
   đội trả lời/giành quyền/cướp lượt, chấm điểm + xem trước điểm sẽ
