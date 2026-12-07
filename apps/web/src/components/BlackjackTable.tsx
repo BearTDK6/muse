@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
   BLACKJACK_BETTING_TIMEOUT_MS,
+  blackjackActionAmountText,
   blackjackDeadlineRemainingMs,
   blackjackOutcomeLabel,
   blackjackPhaseLabel,
@@ -1427,7 +1428,7 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
                                 <li key={action.sequence} className="text-xs text-text-muted">
                                   #{action.sequence} {action.user ? displayName(action.user) : nameOf(action.userId)} ·{' '}
                                   {action.actionType}
-                                  {action.amount > 0 ? ` ${action.amount.toLocaleString()}` : ''}
+                                  {blackjackActionAmountText(action.actionType, action.amount)}
                                 </li>
                               ))}
                             </ul>

@@ -181,6 +181,19 @@ export function blackjackOutcomeLabel(outcome: BlackjackSettleOutcome): string {
 }
 
 /**
+ * XB-06 (QA) — the amount suffix shown after one row of a hand replay's
+ * action log. SETTLE always carries an amount (the payout): a loss pays
+ * out 0, and `SETTLE 0` says the player was paid nothing, while hiding
+ * it looks like the amount is missing (live QA: a lost hand showed bare
+ * `SETTLE` next to `SETTLE 100` / `SETTLE 200`). Other actions only show
+ * an amount when money moved (BET); DEAL / HIT / STAND carry none.
+ */
+export function blackjackActionAmountText(actionType: string, amount: number): string {
+  if (actionType === 'SETTLE' || amount > 0) return ` ${amount.toLocaleString()}`;
+  return '';
+}
+
+/**
  * Milliseconds left on a server-armed deadline (`bettingDeadlineMs` /
  * `turnDeadlineMs` are absolute server timestamps), from the measured
  * server-clock offset (`serverTime - Date.now()` at the last snapshot).
