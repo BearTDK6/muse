@@ -115,6 +115,15 @@ export interface TetGameState {
   pendingScores: TetPendingScore[];
   /** True once the current question has been scored. */
   scored: boolean;
+  /**
+   * Questions that have been scored (round + index), in play order.
+   * TET-05: a question with no points (both teams wrong, time up
+   * with no answers) leaves no entries in `scoreLog`, so the log
+   * alone cannot tell the picker it is done — this list can. The
+   * MC can never re-pick a scored question (`selectQuestion`
+   * refuses it), so one question is never played twice.
+   */
+  scoredQuestions: { roundId: number; questionIndex: number }[];
   scoreLog: TetScoreEntry[];
   timer: TetTimerState;
   winner: TetWinner;
@@ -280,6 +289,7 @@ export function createGame(setup: TetSetup): TetGameState {
     bets: { A: 0, B: 0 },
     pendingScores: [],
     scored: false,
+    scoredQuestions: [],
     scoreLog: [],
     timer: createTimer(TET_ROUNDS[0].durationSeconds),
     winner: null,
@@ -578,7 +588,13 @@ export function applyScore(state: TetGameState): TetGameState {
       reason: pending.reason,
     });
   }
-  return { ...state, scores, scoreLog, scored: true, phase: 'scoring' };
+  // The question counts as scored even when nobody earned points
+  // (no log entries) — otherwise the picker would offer it again.
+  const scoredQuestions = [
+    ...state.scoredQuestions,
+    { roundId: currentRound(state).id, questionIndex: state.questionIndex },
+  ];
+  return { ...state, scores, scoreLog, scored: true, scoredQuestions, phase: 'scoring' };
 }
 
 /**
@@ -607,6 +623,12 @@ export function undoLastScore(state: TetGameState): TetGameState {
     ...state,
     scores,
     scoreLog: state.scoreLog.filter(
+      (entry) => !(entry.roundId === roundId && entry.questionIndex === questionIndex),
+    ),
+    // The question is un-scored again: it leaves the scored list
+    // so the MC can re-confirm it, but the picker still cannot
+    // jump away and back to replay it mid-question.
+    scoredQuestions: state.scoredQuestions.filter(
       (entry) => !(entry.roundId === roundId && entry.questionIndex === questionIndex),
     ),
     pendingScores,
@@ -657,6 +679,45 @@ export function nextRound(state: TetGameState): TetGameState {
   return { ...advanced, ...freshQuestionFields(advanced, { resetBets: true }) };
 }
 
+/**
+ * TET-05 — MC jumps to another question in the current round
+ * (`ready` phase only, before the question is shown). A question
+ * that already has a score in the log cannot be selected again, so
+ * the MC can never re-score a finished question; jumping to the
+ * current question is a no-op. Bets are cleared: a V5 bet belongs
+ * to the question it was placed for.
+ */
+export function selectQuestion(
+  state: TetGameState,
+  questionIndex: number,
+): TetGameState {
+  if (state.phase !== 'ready') return state;
+  const round = currentRound(state);
+  if (questionIndex < 0 || questionIndex >= round.questionCount) return state;
+  if (questionIndex === state.questionIndex) return state;
+  const alreadyScored = state.scoredQuestions.some(
+    (entry) =>
+      entry.roundId === round.id && entry.questionIndex === questionIndex,
+  );
+  if (alreadyScored) return state;
+  return {
+    ...state,
+    ...freshQuestionFields(state, { resetBets: true }),
+    questionIndex,
+  };
+}
+
+/**
+ * TET-05 — MC resets the running question timer to its full length
+ * (`timerRunning` -> `timerRunning`, paused). The MC restarts it
+ * with the normal start/resume action; the phase does not change,
+ * so a reset can never skip the question or lose the answers.
+ */
+export function resetTimerAction(state: TetGameState): TetGameState {
+  if (state.phase !== 'timerRunning') return state;
+  return { ...state, timer: resetTimer(state.timer) };
+}
+
 /** MC ends the game early from any phase (TET-05 "kết thúc game"). */
 export function endGame(state: TetGameState, now: number): TetGameState {
   if (state.phase === 'gameOver') return state;
@@ -692,6 +753,30 @@ export function resetGame(state: TetGameState): TetGameState {
   return createGame(state.setup);
 }
 
+/**
+ * TET-05 (live fix) — decide whether "Bắt đầu trận đấu" resumes a
+ * saved game or starts fresh. A saved game is resumed only when it
+ * matches this setup *and* is still in progress: a finished game
+ * (`gameOver`) is never resumed — reopening it would drop the MC
+ * onto the final screen instead of a new game, and the only way out
+ * was "Chơi lại từ đầu".
+ */
+export function resumeGame(
+  stored: TetGameState | null,
+  setup: TetSetup,
+): TetGameState {
+  if (
+    stored !== null &&
+    stored.phase !== 'gameOver' &&
+    stored.setup.teamA === setup.teamA &&
+    stored.setup.teamB === setup.teamB &&
+    stored.setup.mcName === setup.mcName
+  ) {
+    return stored;
+  }
+  return createGame(setup);
+}
+
 /* ------------------------------------------------------------------ */
 /* Persistence (localStorage `tet-game-v1`; refresh restores the game) */
 /* ------------------------------------------------------------------ */
@@ -709,6 +794,7 @@ interface SerializedGame {
   bets: Record<TetTeamId, number>;
   pendingScores: TetPendingScore[];
   scored: boolean;
+  scoredQuestions: { roundId: number; questionIndex: number }[];
   scoreLog: TetScoreEntry[];
   timer: TetTimerState;
   winner: TetWinner;
@@ -728,6 +814,7 @@ export function serializeGame(state: TetGameState): string {
     bets: state.bets,
     pendingScores: state.pendingScores,
     scored: state.scored,
+    scoredQuestions: state.scoredQuestions,
     scoreLog: state.scoreLog,
     timer: state.timer,
     winner: state.winner,
@@ -811,6 +898,39 @@ export function parseGame(raw: unknown, now: number = Date.now()): TetGameState 
   if (!Array.isArray(parsed.pendingScores)) return null;
   if (typeof parsed.scored !== 'boolean') return null;
   if (!Array.isArray(parsed.scoreLog)) return null;
+  // TET-05: games saved before this field existed have no scored
+  // list — rebuild it from the log so old saves still refuse
+  // re-picking scored questions (zero-point questions in an old
+  // save stay re-pickable; they were already playable twice there).
+  const scoredQuestions: { roundId: number; questionIndex: number }[] =
+    Array.isArray(parsed.scoredQuestions) &&
+    parsed.scoredQuestions.every(
+      (entry) =>
+        isRecord(entry) &&
+        isNonNegativeInt(entry.roundId) &&
+        isNonNegativeInt(entry.questionIndex),
+    )
+      ? (parsed.scoredQuestions as { roundId: number; questionIndex: number }[])
+      : (parsed.scoreLog as TetScoreEntry[]).reduce<
+          { roundId: number; questionIndex: number }[]
+        >((list, entry) => {
+          if (
+            isRecord(entry) &&
+            isNonNegativeInt(entry.roundId) &&
+            isNonNegativeInt(entry.questionIndex) &&
+            !list.some(
+              (seen) =>
+                seen.roundId === entry.roundId &&
+                seen.questionIndex === entry.questionIndex,
+            )
+          ) {
+            list.push({
+              roundId: entry.roundId,
+              questionIndex: entry.questionIndex,
+            });
+          }
+          return list;
+        }, []);
   if (!isRecord(parsed.timer)) return null;
   const timer = parsed.timer as Partial<TetTimerState>;
   if (
@@ -849,6 +969,7 @@ export function parseGame(raw: unknown, now: number = Date.now()): TetGameState 
     bets: { A: parsed.bets.A, B: parsed.bets.B },
     pendingScores: parsed.pendingScores as TetPendingScore[],
     scored: parsed.scored,
+    scoredQuestions,
     scoreLog: parsed.scoreLog as TetScoreEntry[],
     timer: syncedTimer,
     winner: parsed.winner as TetWinner,

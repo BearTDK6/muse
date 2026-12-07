@@ -7,9 +7,9 @@ import TetStage from './TetStage';
 import { TOKEN_KEY } from '../lib/session';
 import {
   TET_GAME_STORAGE_KEY,
-  createGame,
   expireTimer,
   parseGame,
+  resumeGame,
   serializeGame,
   timerExpired,
   type TetGameState,
@@ -72,7 +72,8 @@ function Rules() {
  * player accounts. Setup is saved to localStorage so TET-02's engine
  * can pick it up; TET-04 wires the stage in — the "ready" screen now
  * starts the game on the stage, and the running game is saved under
- * `tet-game-v1` so a refresh restores it.
+ * `tet-game-v1` so a refresh restores it. TET-05 adds the full MC
+ * panel below the stage.
  */
 export default function TetGame() {
   const [screen, setScreen] = useState<Screen>('loading');
@@ -184,18 +185,15 @@ export default function TetGame() {
   }
 
   function startGame() {
-    // Restore the saved game when it matches this setup (a refresh
-    // mid-game picks up where it left off); otherwise start fresh.
+    // Restore the saved game when it matches this setup and is
+    // still in progress (a refresh mid-game picks up where it left
+    // off); otherwise start fresh — a finished game is never
+    // resumed (see `resumeGame`).
     const stored = parseGame(
       window.localStorage.getItem(TET_GAME_STORAGE_KEY),
       Date.now(),
     );
-    const sameSetup =
-      stored !== null &&
-      stored.setup.teamA === saved.teamA &&
-      stored.setup.teamB === saved.teamB &&
-      stored.setup.mcName === saved.mcName;
-    setGame(sameSetup && stored !== null ? stored : createGame(saved));
+    setGame(resumeGame(stored, saved));
     setScreen('stage');
   }
 
@@ -403,6 +401,7 @@ export default function TetGame() {
           />
           <TetHostControls
             state={game}
+            nowMs={nowMs}
             onTransition={transitionGame}
             onLeaveStage={() => setScreen('ready')}
           />

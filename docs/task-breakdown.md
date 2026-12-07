@@ -1882,3 +1882,36 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   thử nghiệm từ chối `requestFullscreen` (đã kiểm chứng: promise
   reject → hiện đúng thông báo), handler gọi đúng API chuẩn — cần thử
   lại một lần trên trình duyệt laptop thật của Nguyen.
+
+### TET-05 — [Muse] Bảng điều khiển MC (host panel)
+- Status: **dev-done** (2026-12-08) — Issue GitHub #83 (đã đóng);
+  QA issue #TBD (chờ QA).
+- Đã làm: viết lại `TetHostControls.tsx` thành panel MC đầy đủ
+  (bộ chọn câu hỏi theo vòng, điều khiển đồng hồ + reset timer, chọn
+  đội trả lời/giành quyền/cướp lượt, chấm điểm + xem trước điểm sẽ
+  chốt, cược V5 + nút "cược hết", ô đáp án "chỉ MC thấy", log 5 điểm
+  vừa chốt, xác nhận 2 bước cho kết thúc/chơi lại, danh sách phím tắt,
+  thu gọn bằng nút hoặc phím H); lib thuần mới `host.ts`
+  (`resolveShortcut`, `applyHostAction`, `questionStatuses`,
+  `HOST_SHORTCUTS`, nhãn phase/mode tiếng Việt); engine thêm
+  `selectQuestion` (chỉ ở pha `ready`, từ chối câu đã chấm) và
+  `resetTimerAction`; `TetGame` nối `nowMs` cho đồng hồ trực tiếp của
+  panel; test mới `apps/web/test/tet-05.test.ts` (23 test). Kiểm chứng:
+  `npm test` 586/586, lint 0 errors (2 warning cũ), typecheck pass,
+  `next build` pass (route `/tet`).
+- Live bằng trình duyệt thật (2026-12-08 ~02:09–02:17 +07): chơi trọn
+  30 câu qua 5 vòng bằng cả chuột lẫn phím tắt — V1 200–70, V2 140–30,
+  V3 200–70, V4 290–130, V5 cược hết 4640 sai → Hòa 0–0; phím tắt
+  Q/Space/1/2/D/S/C/U/N/H/T/E đều chạy, R chỉ có tác dụng sau khi hết
+  giờ (đúng thiết kế engine), bộ chọn câu nhảy sang câu 5 và khóa câu
+  đã chấm (✓), panel thu gọn được, đáp án không rò lên sân khấu trước
+  khi mở, hoàn tác V5 khôi phục đúng điểm trước khi chốt.
+- Trong lúc kiểm chứng live sửa 3 lỗi (kiểm chứng lại bằng trình duyệt
+  thật ~02:20–02:24 +07, cả 2 fix đều PASS): (1) câu chấm 0 điểm
+  không có mục log nên bộ chọn vẫn cho chọn lại → engine thêm
+  `scoredQuestions`; (2) nút "cược hết" đặt cược nhưng ô nhập vẫn giữ
+  số cũ, "Đặt cược" sau đó ghi đè cược về 0 → `betAll` đồng bộ ô nhập
+  + ô trống giữ nguyên cược hiện tại; (3) "Bắt đầu trận đấu" khôi phục
+  cả trận đã kết thúc (`gameOver`) → thêm `resumeGame` (chỉ khôi phục
+  trận đang dở, cùng setup). Sau fix: `npm test` 593/593, lint 0
+  errors, typecheck pass, build pass.
