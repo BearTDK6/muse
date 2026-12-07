@@ -1770,3 +1770,19 @@ Plan tổng thể ở `docs/tet-breakdown.md` (TET-01..TET-05, issue GitHub
   code + unit test — trình duyệt QA không có DevTools console để ghi
   trực tiếp); mục "Tết 2027" có trong cả sidebar desktop và top bar
   mobile (cùng `NAV_ITEMS`).
+
+### TET-02 — [Muse] Game engine (state machine, timer, tính điểm)
+- Status: **dev-done** (2026-12-08) — Issue GitHub #80 (đã đóng);
+  QA issue `TBD`.
+- Đã làm: engine thuần `apps/web/src/lib/tet/engine.ts` (state machine
+  Ready → QuestionVisible → TimerRunning → Answering/TimeUp →
+  AnswerReveal → Scoring → Ready … → RoundOver … → GameOver; không
+  chuyển câu khi chưa xác nhận kết quả, không cộng điểm 2 lần một câu,
+  `undoLastScore` hoàn tác đúng điểm); chế độ từng vòng — V1/V3 cướp
+  lượt, V2 hai đội cùng trả lời, V4 luân phiên đội được chỉ định,
+  V5 cược điểm (đúng cộng, sai trừ, sàn 0); timer timestamp thực
+  (`deadlineMs`); lưu tiến trình localStorage key `tet-game-v1`
+  (parse hỏng → null, deadline qua → 0 ms); `resetGame` (UI hỏi xác
+  nhận ở TET-05); test mới `apps/web/test/tet-02.test.ts` (35 test).
+  Kiểm chứng: `npm test` 463/463, lint 0 errors, typecheck pass,
+  `next build` pass (route `/tet`).

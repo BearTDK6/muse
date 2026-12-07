@@ -54,12 +54,40 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-02 — Game engine (state machine, timer, tính điểm) — Issue #80
 
-- Status: **todo**.
-- Engine thuần `apps/web/src/lib/tet/` (không gọi API): state machine
-  theo PRD §4.3; cấu hình 5 vòng theo §4.1; timer dựa trên timestamp
-  thực; tính điểm từng vòng (giành quyền + cướp lượt V1/V3, cùng trả
-  lời V2, luân phiên/giành quyền V4, cược điểm V5); lưu tiến trình
-  localStorage, refresh khôi phục được; Reset Game hỏi xác nhận.
+- Status: **dev-done** (2026-12-08) — dev commit `TBD`, QA issue `TBD`.
+- Engine thuần `apps/web/src/lib/tet/engine.ts` (không gọi API, không
+  React/DOM): state machine Ready → QuestionVisible → TimerRunning →
+  Answering/TimeUp → AnswerReveal → Scoring → Ready … → RoundOver →
+  Ready … → GameOver; `nextQuestion` chỉ chạy từ `scoring` nên không
+  chuyển câu khi chưa xác nhận kết quả; `applyScore` idempotent
+  (cờ `scored`) nên không cộng điểm 2 lần một câu; `undoLastScore`
+  hoàn tác lần cộng/trừ gần nhất, khôi phục đúng điểm nhờ log lưu cả
+  delta đã clamp ở sàn 0 (TET-05 dùng cho nút hoàn tác).
+- Chế độ từng vòng: V1/V3 `buzzSteal` (trả lời sai → đội còn lại cướp
+  lượt với timer mới đủ thời lượng vòng, đội đã sai không buzz lại);
+  V2 `bothAnswer` (hai đội trả lời độc lập, mỗi đội đúng đều được
+  điểm); V4 `alternate` (đội được chỉ định luân phiên A/B/A… theo
+  `questionIndex`, sai thì hết câu, không cướp lượt); V5 `betting`
+  (`placeBet` ở phase `ready`, clamp 0..điểm đang có; đúng cộng cược,
+  sai hoặc không trả lời trừ cược, điểm không xuống dưới 0).
+  MC chọn đội trả lời trực tiếp bằng `assignAnswering` (TET-05).
+- Timer dựa trên timestamp thực (`deadlineMs`, `remainingMs(now)`,
+  `pause/resume`): lag/chuyển tab không lệch; hết giờ chỉ khi
+  `now >= deadlineMs`.
+- Lưu tiến trình: `serializeGame`/`parseGame`, localStorage key
+  `tet-game-v1` (setup vẫn key `tet-setup-v1`); parse hỏng → null;
+  deadline đã qua khi mở lại trang → còn 0 ms, UI gọi `expireTimer`
+  để chuyển `timeUp`. `resetGame` tạo lại trận mới cùng setup — UI
+  phải hỏi MC xác nhận trước (TET-05).
+- Test mới `apps/web/test/tet-02.test.ts` (35 test): chuyển trạng
+  thái, tính điểm từng vòng (kể cả cược V5 và cướp lượt), timer
+  timestamp, không cộng điểm trùng, hoàn tác, khôi phục sau refresh,
+  chơi trọn 30 câu → gameOver + người thắng. Kiểm chứng: `npm test`
+  463/463, lint 0 errors, typecheck pass, `next build` pass (route
+  `/tet`). Trong lúc dev sửa 1 lỗi tự phát hiện: `recordAnswer` khi
+  cả hai đội đã trả lời chuyển sang `answerReveal` nhưng chưa tính
+  `pendingScores` — đã tách helper `pendingScoresForAnswers` dùng
+  chung với `revealAnswer`.
 
 ### TET-03 — Bộ 30 câu hỏi Tết — Issue #81
 
