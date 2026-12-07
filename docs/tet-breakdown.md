@@ -126,7 +126,7 @@ project riêng. Issue GitHub #79..#83.
 
 ### TET-04 — Sân khấu (stage UI) — Issue #82
 
-- Status: **dev-done** (2026-12-08) — QA issue #88 (chờ QA).
+- Status: **dev-done** (2026-12-08) — dev commit `2731b79`, QA issue #88 (chờ QA).
 - Component `apps/web/src/components/TetStage.tsx` (presentational, chỉ
   đọc `TetGameState`): tên game + vòng, bảng điểm 2 đội (đội dẫn đầu
   viền vàng, đội đang trả lời viền sáng), thẻ câu hỏi theo từng loại
