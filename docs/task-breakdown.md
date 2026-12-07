@@ -1846,7 +1846,7 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   scope XB-06.
 
 ### XB-07 — [Muse] Bảng xếp hạng xì rách riêng
-- Status: **dev-done** (2026-12-08) — Issue GitHub #72; QA issue pending.
+- Status: **dev-done** (2026-12-08) — Issue GitHub #72; QA issue #92 pending.
 - Đã làm: model `UserBlackjackPoints` (migration
   `20261208060000_xb07_blackjack_points`); store thêm
   `getUserBlackjackPoints` / `listBlackjackLeaderboard` (cả in-memory
