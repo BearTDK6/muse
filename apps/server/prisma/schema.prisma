@@ -321,8 +321,8 @@ model BlackjackSeat {
   userId      String
   seatNumber  Int
   // XB-01: never negative — enforced by a CHECK constraint in migration
-  // 0006 (raw SQL; Prisma 6.19 has no @@check attribute), like
-  // TableSeat.chipBalance in DB-02.
+  // 20261207213000_xb01_blackjack_tables (raw SQL; Prisma 6.19 has no
+  // @@check attribute), like TableSeat.chipBalance in DB-02.
   chipBalance BigInt
   isActive    Boolean @default(true)
   table       BlackjackTable @relation(fields: [tableId], references: [id])

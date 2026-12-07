@@ -1628,8 +1628,8 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
 `docs/xi-rach-breakdown.md` (XB-01..XB-08, issue GitHub #66..#73).
 
 ### XB-01 — [Muse] DB cho xì rách (bàn, ghế, ván, hành động)
-- Status: **dev-done** (2026-12-07) — Issue GitHub #66 (đã đóng);
-  QA issue tạo sau khi dev (xem checkpoint).
+- Status: **qa-passed** (2026-12-07) — Issue GitHub #66 (đã đóng);
+  QA issue #74 đã đạt và đóng.
 - Đã làm: thêm 4 enum (`BlackjackTableStatus`, `BlackjackHandStatus`,
   `BlackjackActionType`, `BlackjackPlayerStatus`) + 5 model
   (`BlackjackTable`, `BlackjackSeat`, `BlackjackHand`,

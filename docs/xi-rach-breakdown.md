@@ -15,7 +15,7 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
 ## Task
 
 ### XB-01 — DB cho xì rách (bàn, ghế, ván, hành động) — Issue #66
-- Status: **dev-done** (2026-12-07) — xem `docs/task-breakdown.md`.
+- Status: **qa-passed** (2026-12-07, QA issue #74) — xem `docs/task-breakdown.md`.
 - Model Prisma: `BlackjackTable` (id, name, status, minBet, maxBet,
   maxPlayers=6, currentDealerSeatNumber, currentHandId, createdById,
   createdAt), `BlackjackSeat` (tableId, userId, seatNumber, chipBalance,
