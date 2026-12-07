@@ -14,7 +14,9 @@ datasource db {
 // (Prisma 6.19 has no @@check attribute, so the constraint lives in the
 // migration SQL, not in this file); 0003 (DB-03) covers results, points,
 // blind levels, chat and audit logs, and wires BlindLevel.tournamentId
-// and ChatMessage.tableId to their parent tables.
+// and ChatMessage.tableId to their parent tables; 0006 (XB-01) covers
+// the blackjack tables, seats, hands, hand players and actions, with
+// the raw-SQL CHECK `chipBalance >= 0` on BlackjackSeat like DB-02.
 
 enum Role {
   ADMIN
@@ -68,6 +70,42 @@ enum ActionType {
   ALL_IN
 }
 
+// XB-01 — xì rách (bàn tự do, luân phiên làm cái). Enums for the
+// BlackjackTable / BlackjackSeat / BlackjackHand / BlackjackHandPlayer /
+// BlackjackAction models below.
+
+enum BlackjackTableStatus {
+  OPEN
+  PLAYING
+  CLOSED
+}
+
+enum BlackjackHandStatus {
+  BETTING
+  PLAYING
+  DEALER_PLAY
+  SETTLED
+  CANCELLED
+}
+
+enum BlackjackActionType {
+  BET
+  HIT
+  STAND
+  DEAL
+  SETTLE
+}
+
+enum BlackjackPlayerStatus {
+  BETTING
+  PLAYING
+  STAND
+  BUST
+  BLACKJACK
+  FIVE_CARD
+  DONE
+}
+
 model User {
   id           String    @id @default(uuid())
   email        String    @unique
@@ -85,6 +123,11 @@ model User {
   messages     ChatMessage[]
   points       UserPoints?
   tournamentsCreated Tournament[] @relation("CreatedBy")
+  blackjackTablesCreated BlackjackTable[] @relation("BlackjackCreatedBy")
+  blackjackSeats BlackjackSeat[]
+  blackjackHandsDealt BlackjackHand[] @relation("BlackjackDealer")
+  blackjackHandPlayers BlackjackHandPlayer[]
+  blackjackActions BlackjackAction[]
 }
 
 model Tournament {
@@ -248,4 +291,89 @@ model AuditLog {
   entityId  String?
   detail    Json?
   createdAt DateTime @default(now())
+}
+
+// XB-01 — xì rách, bàn tự do (không gắn giải đấu), luân phiên làm cái.
+// `currentDealerSeatNumber` là ghế đang làm cái của ván hiện tại (1-based,
+// xoay theo chiều kim đồng hồ mỗi ván — XB-03); `currentHandId` trỏ ván
+// đang diễn ra (null khi bàn đang chờ). Chip tại bàn sống ở BlackjackSeat,
+// tách khỏi ví chung (XB-03 buy-in / rời bàn).
+
+model BlackjackTable {
+  id                    String               @id @default(uuid())
+  name                  String
+  status                BlackjackTableStatus @default(OPEN)
+  minBet                Int
+  maxBet                Int
+  maxPlayers            Int                  @default(6)
+  currentDealerSeatNumber Int?
+  currentHandId         String?
+  createdById           String
+  createdBy             User                 @relation("BlackjackCreatedBy", fields: [createdById], references: [id])
+  createdAt             DateTime             @default(now())
+  seats                 BlackjackSeat[]
+  hands                 BlackjackHand[]
+}
+
+model BlackjackSeat {
+  id          String  @id @default(uuid())
+  tableId     String
+  userId      String
+  seatNumber  Int
+  // XB-01: never negative — enforced by a CHECK constraint in migration
+  // 0006 (raw SQL; Prisma 6.19 has no @@check attribute), like
+  // TableSeat.chipBalance in DB-02.
+  chipBalance BigInt
+  isActive    Boolean @default(true)
+  table       BlackjackTable @relation(fields: [tableId], references: [id])
+  user        User           @relation(fields: [userId], references: [id])
+
+  @@unique([tableId, seatNumber])
+  @@unique([tableId, userId])
+}
+
+model BlackjackHand {
+  id           String              @id @default(uuid())
+  tableId      String
+  handNumber   Int
+  dealerUserId String
+  dealerCards  Json
+  status       BlackjackHandStatus @default(BETTING)
+  startedAt    DateTime?
+  completedAt  DateTime?
+  table        BlackjackTable @relation(fields: [tableId], references: [id])
+  dealer       User           @relation("BlackjackDealer", fields: [dealerUserId], references: [id])
+  players      BlackjackHandPlayer[]
+  actions      BlackjackAction[]
+
+  @@unique([tableId, handNumber])
+}
+
+model BlackjackHandPlayer {
+  id       String                 @id @default(uuid())
+  handId   String
+  userId   String
+  cards    Json
+  bet      BigInt                 @default(0)
+  status   BlackjackPlayerStatus  @default(BETTING)
+  result   String?
+  payout   BigInt                 @default(0)
+  hand     BlackjackHand @relation(fields: [handId], references: [id])
+  user     User          @relation(fields: [userId], references: [id])
+
+  @@unique([handId, userId])
+}
+
+model BlackjackAction {
+  id         String               @id @default(uuid())
+  handId     String
+  userId     String
+  actionType BlackjackActionType
+  amount     BigInt               @default(0)
+  sequence   Int
+  createdAt  DateTime             @default(now())
+  hand       BlackjackHand @relation(fields: [handId], references: [id])
+  user       User          @relation(fields: [userId], references: [id])
+
+  @@unique([handId, sequence])
 }

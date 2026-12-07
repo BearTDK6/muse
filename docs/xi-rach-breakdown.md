@@ -1,0 +1,91 @@
+# Xì rách — breakdown (XB-01..XB-08)
+
+Bàn tự do, luân phiên làm cái — không phải bot cái, không phải giải đấu.
+Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
+
+## Luật chốt
+
+- Cái rút khi < 16, dằn từ 16 trở lên.
+- Thắng thường 1:1 (nhận 2× cược), hòa hoàn cược.
+- Xì dách (A + 10/J/Q/K), ngũ linh (5 lá ≤ 21), xì bàn (2 lá A): 2:1 (nhận 3× cược).
+- Làm cái cần chip tại bàn ≥ 5× maxBet; quyền cái xoay theo chiều kim đồng
+  hồ mỗi ván (ghế tiếp theo đủ chip, bỏ qua người không đủ).
+- Buy-in: chip ví → ghế; rời bàn: trả chip ghế → ví.
+
+## Task
+
+### XB-01 — DB cho xì rách (bàn, ghế, ván, hành động) — Issue #66
+- Status: **dev-done** (2026-12-07) — xem `docs/task-breakdown.md`.
+- Model Prisma: `BlackjackTable` (id, name, status, minBet, maxBet,
+  maxPlayers=6, currentDealerSeatNumber, currentHandId, createdById,
+  createdAt), `BlackjackSeat` (tableId, userId, seatNumber, chipBalance,
+  isActive), `BlackjackHand` (tableId, handNumber, dealerUserId,
+  dealerCards Json, status, startedAt, completedAt),
+  `BlackjackHandPlayer` (handId, userId, cards Json, bet, status, result,
+  payout), `BlackjackAction` (handId, userId, actionType, amount,
+  sequence). Enum: `BlackjackTableStatus` (OPEN/PLAYING/CLOSED),
+  `BlackjackHandStatus` (BETTING/PLAYING/DEALER_PLAY/SETTLED/CANCELLED),
+  `BlackjackActionType` (BET/HIT/STAND/DEAL/SETTLE),
+  `BlackjackPlayerStatus`
+  (BETTING/PLAYING/STAND/BUST/BLACKJACK/FIVE_CARD/DONE).
+- Migration `20261207213000_xb01_blackjack_tables`; `chipBalance` không âm
+  (CHECK constraint như DB-02).
+
+### XB-02 — Engine xì rách thuần (chia bài, tính điểm, settle) — Issue #67
+- Status: todo.
+- File mới `apps/server/src/blackjack-engine.ts`: bộ bài 52 lá, xào, chia;
+  tính điểm (A = 1 hoặc 11, có lợi nhất); nhận diện xì dách, xì bàn,
+  ngũ linh, quắc (> 21). Luật cái: rút < 16, dằn ≥ 16. Hàm settle so từng
+  người chơi với cái theo bảng trả ở trên; cái quắc thì mọi người chơi
+  chưa quắc đều thắng; cái xì dách thắng mọi tay không phải xì dách.
+- Pure function, không chạm DB/WS để test dễ.
+
+### XB-03 — API bàn xì rách + đặt cược + luân phiên làm cái — Issue #68
+- Status: todo.
+- REST: `POST /api/blackjack/tables`, `GET /api/blackjack/tables`,
+  `POST /api/blackjack/tables/:id/join` (buy-in ví → ghế),
+  `POST .../leave` (trả chip ghế → ví), `POST .../bet` (minBet–maxBet).
+- Luân cái: mỗi ván ghế cái chuyển sang người tiếp theo theo chiều kim
+  đồng hồ; cần chip ≥ 5× maxBet, không đủ thì tự bỏ qua; chip < minBet
+  phải nạp thêm hoặc rời bàn. Auth + validation + idempotency + audit
+  log như các API poker.
+
+### XB-04 — WebSocket gameplay xì rách — Issue #69
+- Status: todo.
+- WS events trên gateway hiện có: chia bài (bài cái úp 1 lá), lượt
+  rút/dằn từng người chơi, cái tự chơi cuối ván, chốt tiền + broadcast
+  kết quả. Timer: đặt cược 20s, mỗi lượt rút/dằn 20s (hết giờ tự dằn),
+  reconnect grace 60s như poker; state đồng bộ lại cho người reconnect
+  giữa ván. Chỉ người trong bàn mới nhận state đầy đủ; bài úp không lộ
+  trước khi lật.
+
+### XB-05 — Web UI bàn xì rách — Issue #70
+- Status: todo.
+- Trang `/blackjack`: danh sách bàn mở + tạo bàn. Trang
+  `/blackjack/[id]`: bàn chơi tái dùng khung `PokerTable.tsx`/`game-room`,
+  bài cái (1 lá úp), bài từng người chơi, ghế cái có badge, thanh đặt
+  cược (slider min–max), nút Rút / Dằn, đồng hồ lượt 20s. Dùng chung
+  `lib/session.ts` + WS client hiện có; UI tiếng Anh như poker.
+
+### XB-06 — Chip + lịch sử ván xì rách — Issue #71
+- Status: todo.
+- Nối ví chip chung: buy-in/rời bàn (XB-03) và settle từng ván (XB-04)
+  đều ghi giao dịch rõ ràng, không để chip âm, không mất chip khi server
+  restart giữa ván (settle idempotent). Lịch sử ván:
+  `GET /api/blackjack/tables/:id/history` + xem lại một ván. Thống kê cá
+  nhân: số ván, thắng/thua/hòa, tổng lời/lỗ, số lần xì dách/ngũ linh.
+
+### XB-07 — Bảng xếp hạng xì rách riêng — Issue #72
+- Status: todo.
+- Model `UserBlackjackPoints` (userId, totalHands, totalWins,
+  totalProfit, bestHand...) + tính điểm riêng, không trộn với
+  `UserPoints`. Trang leaderboard xì rách + mục xì rách trong profile;
+  xếp theo tổng lời (profit) rồi số ván thắng. Điểm chỉ tính từ ván đã
+  settle xong.
+
+### XB-08 — Chat trong bàn + admin xì rách — Issue #73
+- Status: todo.
+- Chat trong bàn xì rách tái dùng `chat.ts` + `ChatMessage` hiện có (gắn
+  theo `blackjackTableId`). Admin: đóng bàn (settle ván dở rồi đóng, trả
+  chip), kick người chơi khỏi bàn, xem danh sách bàn đang mở.
+  Mute/unmute trong bàn xì rách như poker (CHAT-02).

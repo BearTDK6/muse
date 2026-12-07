@@ -1617,3 +1617,34 @@ created after each dev task lands, per the repo workflow.
   `docs/deployment.md` dùng `blindIntervalMinutes` — API chỉ nhận
   `blindInterval` (theo `docs/api-contract.md`), trường lạ bị bỏ qua
   lặng lẽ nên đổi thành `blindInterval`.
+
+## XÌ RÁCH — Blackjack, bàn tự do, luân phiên làm cái (post-breakdown)
+
+Nguyen chốt 2026-12-07 ~21:23 +07: thêm game xì rách kiểu bàn tự do,
+luân phiên làm cái (không phải bot cái, không phải giải đấu). Luật: cái
+rút < 16, dằn ≥ 16; thắng thường 1:1, xì dách/ngũ linh/xì bàn 2:1, hòa
+hoàn cược; làm cái cần chip ≥ 5× maxBet, quyền cái xoay chiều kim đồng
+hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng thể ở
+`docs/xi-rach-breakdown.md` (XB-01..XB-08, issue GitHub #66..#73).
+
+### XB-01 — [Muse] DB cho xì rách (bàn, ghế, ván, hành động)
+- Status: **dev-done** (2026-12-07) — Issue GitHub #66 (đã đóng);
+  QA issue tạo sau khi dev (xem checkpoint).
+- Đã làm: thêm 4 enum (`BlackjackTableStatus`, `BlackjackHandStatus`,
+  `BlackjackActionType`, `BlackjackPlayerStatus`) + 5 model
+  (`BlackjackTable`, `BlackjackSeat`, `BlackjackHand`,
+  `BlackjackHandPlayer`, `BlackjackAction`) vào `schema.prisma`, nối
+  relation vào `User`; migration mới
+  `20261207213000_xb01_blackjack_tables` (sinh bằng
+  `prisma migrate diff` với shadow DB `prisma_migrate_shadow_db`, vì
+  role `poker` không có quyền tạo DB); `chipBalance` không âm bằng CHECK
+  constraint `BlackjackSeat_chipBalance_non_negative` (raw SQL như
+  DB-02); plan tổng thể ghi vào `docs/xi-rach-breakdown.md`; test mới
+  `apps/server/test/migration-xb01.test.ts` (9 test).
+- Kiểm chứng dev: `prisma validate` pass; `migrate diff` rỗng (migration
+  khớp schema); `prisma migrate deploy` chạy sạch trên DB scratch mới
+  (`pokerclub_xb01_scratch`: 18 bảng, đủ 5 bảng Blackjack, CHECK tồn
+  tại; insert ghế trùng số ghế bị unique violation, insert chip âm bị
+  CHECK violation); deploy lên DB demo `pokerclub_demo` OK (5 bảng mới,
+  dữ liệu cũ còn nguyên: 2 user, 1 giải); `npm test` 339/339 (330 cũ +
+  9 mới); lint 0 errors (2 warning `<img>` đã biết); typecheck pass.
