@@ -1909,6 +1909,46 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   trình duyệt thật + test web. Dữ liệu test đã dọn (0 bàn, 0 ván,
   0 điểm, 4 ví về 10.000).
 
+### XB-08 — [Muse] Chat trong bàn + admin xì rách
+- Status: **dev-done** (2026-12-08) — Issue GitHub #73 (đã đóng);
+  QA issue #93 (chờ QA).
+- Đã làm: chat scope `blackjack` tái dùng `chat.ts` + `ChatMessage`
+  (room `blackjack-table:<id>`): chỉ người ngồi ở bàn (và admin xem
+  bàn) mới gửi/nhận; history khi `blackjack:join_table`/`reconnect`;
+  mute/unmute per-room, rate limit + 500 ký tự như poker (CHAT-02).
+  Store thêm `closeTable` / `kick` / `listAllTables` (cả in-memory +
+  Prisma): close hủy ván dở (cược hoàn về ghế, hand CANCELLED, player
+  push/payout=bet), hoàn ghế về ví, CLOSED; kick = leave cho người
+  khác, từ chối khi có cược ở ván mở hoặc đang làm cái. Route mới
+  `GET /api/admin/blackjack/tables` (kể cả CLOSED),
+  `POST .../close`, `POST .../kick` (admin-only, audit
+  `blackjack.table.close`/`kick`); gateway báo room
+  `blackjack:table_closed` / `blackjack:player_kicked`, dọn live hand
+  + timer; web: panel "Table chat" + mục "Admin controls" (Close
+  table, Kick, Mute/Unmute) trong `BlackjackTable`, nút "Close table"
+  ở `BlackjackLobby`; test mới `blackjack-08.test.ts` (server 6 +
+  web 3).
+- Kiểm chứng dev: `npm test` 669/669; lint 0 errors (3 warning
+  `<img>` cũ); typecheck pass; `next build` pass (route `/blackjack`,
+  `/blackjack/[id]`). Prisma kiểm chứng trên scratch DB Postgres thật
+  (migrate deploy OK, close hủy ván BETTING đúng, hoàn ghế + ví đủ,
+  không rò điểm/history; DB đã xóa).
+- Kiểm chứng live bằng trình duyệt thật (bàn "XB-08 Live UI", nguyen
+  + admin): panel Table chat hiện, nguyen gửi "hello from nguyen"
+  hiện trong list, không thấy Admin controls; admin thấy nút Close
+  table ở lobby + mục Admin controls (Close table, Kick, nút Mute
+  cạnh tin nhắn), gửi "hello from admin" hiện dưới tin nhắn nguyen.
+  Live qua REST + Socket.IO thật của server đang chạy: chat realtime
+  nguyen → alice, mute chặn gửi + unmute mở lại, kick bob (bob nghe
+  trực tiếp, alice nghe room, ví bob về 10.000), close khi ván đang
+  BETTING (cancelledHandId có, hoàn 2×5.000, nguyen nghe
+  `table_closed`). Lưu ý: 1 lần ván BETTING kẹt quá 20s không tự deal
+  ở lần chạy script đầu (đã đóng bằng close mới, hoàn chip đủ); kiểm
+  chứng lại 2 lần sau timer chạy đúng (BETTING → PLAYING sau 25s, ván
+  tự settle, bàn về OPEN) — sự cố thoáng qua không tái hiện được, đã
+  ghi vào issue QA #93. Dữ liệu test đã dọn (0 bàn mở, 0 ván mở,
+  4 ví về 10.000).
+
 ## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
 
 Nguyen chốt 2026-12-07 ~22:22 +07: thêm gameshow "Vua Tiếng Việt – Đại

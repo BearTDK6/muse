@@ -585,6 +585,39 @@ match, like the global poker board). Any authenticated user; no token
 hand yet gets a zero row, not a 404, so the profile's Blackjack section
 renders without a special case. Any authenticated user; no token → 401.
 
+**XB-08 implemented (2026-12-08):** blackjack table chat + admin
+(`chat.ts` scope `blackjack`, room `blackjack-table:<id>`).
+`chat:send` / `chat:mute` accept scope `blackjack` with the same rules
+as the poker `table` scope: only the seated players of that blackjack
+table (and spectating admins) may send; a mute is per-room, the
+per-user rate limit and the 500-char limit apply; joining the table's
+room (`blackjack:join_table` / `blackjack:reconnect`) also sends
+`chat:history` for the scope.
+
+**`GET /api/admin/blackjack/tables`** — every blackjack table
+including CLOSED ones, oldest first, with seats + public profiles
+(`enrichBlackjackTable`). Admin-only: anonymous → 401, player → 403.
+
+**`POST /api/admin/blackjack/tables/:id/close`** — admin closes a
+table: the open hand (if any) is cancelled with every bet refunded to
+its seat (hand `CANCELLED`, players read as a push), every seat's chips
+go back to its owner's wallet, the table becomes CLOSED
+(`currentHandId` cleared). 200 `{ table, cancelledHandId,
+refundedSeats: [{ userId, refundedChips }] }`; unknown table → 404,
+already closed → 409 `table_closed`. Writes audit
+`blackjack.table.close`; the gateway clears the live hand + timers and
+emits `blackjack:table_closed` to the room.
+
+**`POST /api/admin/blackjack/tables/:id/kick`** (`{ userId }`) —
+admin kicks one seated player: the seat's full chip balance goes back
+to that player's wallet. 200 `{ table, refundedChips, walletBalance }`;
+unknown table → 404, no seat → 404 `not_seated`, bet in the open hand
+→ 409 `has_active_bet`, dealing the open hand → 409
+`dealer_of_active_hand`; missing `userId` → 400. Writes audit
+`blackjack.table.kick`; the gateway drops the kicked player's sockets
+from the room and emits `blackjack:player_kicked` (to the kicked socket
+directly, so it hears it before leaving, and to the room).
+
 ## 2. WebSocket events (Socket.IO)
 
 **WS-01 implemented (2026-12-05):** the Socket.IO gateway runs on the

@@ -165,8 +165,19 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   `bestHand` chỉ đi lên) + `blackjack-leaderboard.test.ts` (web).
 
 ### XB-08 — Chat trong bàn + admin xì rách — Issue #73
-- Status: todo.
+- Status: **dev-done** (2026-12-08, commit `5c3ea24`, QA issue #93) — xem `docs/task-breakdown.md`.
 - Chat trong bàn xì rách tái dùng `chat.ts` + `ChatMessage` hiện có (gắn
   theo `blackjackTableId`). Admin: đóng bàn (settle ván dở rồi đóng, trả
   chip), kick người chơi khỏi bàn, xem danh sách bàn đang mở.
   Mute/unmute trong bàn xì rách như poker (CHAT-02).
+- Chat scope `blackjack` (room `blackjack-table:<id>`): chỉ người ngồi ở
+  bàn (và admin xem bàn) mới gửi/nhận; history khi join/reconnect; mute
+  per-room, rate limit + 500 ký tự như poker. Admin REST:
+  `GET /api/admin/blackjack/tables` (kể cả CLOSED),
+  `POST .../close` (hủy ván dở — hoàn cược về ghế — rồi hoàn ghế về ví,
+  CLOSED; room nghe `blackjack:table_closed`), `POST .../kick` (hoàn ghế,
+  từ chối khi có cược ở ván mở hoặc đang làm cái; room + socket bị kick
+  nghe `blackjack:player_kicked`). Web: panel "Table chat" + mục "Admin
+  controls" (Close table, Kick, Mute/Unmute) trong `BlackjackTable`, nút
+  "Close table" ở `BlackjackLobby`. Test: `blackjack-08.test.ts`
+  (server 6 + web 3); `npm test` 669/669 lúc dev xong.
