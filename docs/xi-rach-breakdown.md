@@ -140,7 +140,7 @@ Nguyen chốt ngày 2026-12-07 ~21:23 +07. Issue GitHub #66..#73.
   `next build` pass.
 
 ### XB-07 — Bảng xếp hạng xì rách riêng — Issue #72
-- Status: **dev-done** (2026-12-08) — QA issue #92 pending.
+- Status: **qa-passed** (2026-12-08) — QA issue #92 đã đóng (QA ĐẠT).
 - Model `UserBlackjackPoints` (userId, totalHands, totalWins,
   totalLosses, totalPushes, totalProfit, totalBet, totalPayout,
   blackjackCount, xiBanCount, fiveCardCount, handsDealt, bestHand) +

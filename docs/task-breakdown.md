@@ -1846,7 +1846,8 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   scope XB-06.
 
 ### XB-07 — [Muse] Bảng xếp hạng xì rách riêng
-- Status: **dev-done** (2026-12-08) — Issue GitHub #72; QA issue #92 pending.
+- Status: **qa-passed** (2026-12-08) — Issue GitHub #72 (đã đóng);
+  QA issue #92 đã đóng (QA ĐẠT, không sửa code dev).
 - Đã làm: model `UserBlackjackPoints` (migration
   `20261208060000_xb07_blackjack_points`); store thêm
   `getUserBlackjackPoints` / `listBlackjackLeaderboard` (cả in-memory
@@ -1879,6 +1880,34 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   phải nhà cái (hành vi XB-05 có sẵn, ngoài scope XB-07); lợi nhuận
   khi làm cái không tính vào Profit là đúng thiết kế (giống stats
   XB-06). Dữ liệu test đã dọn (0 bàn, 0 ván, 0 điểm, 4 ví về 10.000).
+- QA 2026-12-08: kiểm chứng độc lập trên commit dev `43e689d` (có trên
+  `main`): `npm test` 660/660 (gồm 3 kiểm chứng biên độc lập mới
+  `apps/server/test/qa-xb07-checks.test.ts`, giữ lại làm regression),
+  lint 0 errors (3 warning `<img>` cũ), typecheck pass, `next build`
+  pass (route `/leaderboard`, `/profile`). Kiểm chứng biên đều PASS —
+  tie-break leaderboard (profit → wins → userId), row không có profile
+  bị bỏ qua, delta lose/xì bàn/ngũ linh, bestHand không bao giờ tụt
+  hạng, row chỉ-làm-cái (0 ván, Dealt 1) vẫn lên board, `?department=`
+  lọc không phân biệt hoa/thường + danh sách departments. Prisma kiểm
+  chứng trên scratch DB Postgres thật (migrate deploy OK, settle cộng
+  điểm trong cùng transaction, re-settle không cộng trùng, ván mở
+  không tính, poker `UserPoints` vẫn 0 row; DB scratch đã xóa). Live
+  trên demo đang chạy qua REST + Socket.IO thật (3 JWT riêng, bàn
+  "QA XB-07 Live 2", 3 ván cược 100): V1 cái Alice — Bob thắng +100,
+  Nguyen thắng +100; V2 cái Bob — Nguyen thua −100, Alice thua −100;
+  V3 cái Nguyen — Bob thắng +100, Alice hòa 0. Leaderboard qua API:
+  Bob #1 +200 (2 thắng), Nguyen #2 0 (1/1/0), Alice #3 −100 (0/1/1),
+  mỗi người Dealt 1, `me/points` từng người khớp đúng; board poker
+  global trống (không lẫn số xì rách); bảo toàn chip 40.000; gặp đúng
+  409 `no_eligible_dealer` khi không ghế nào còn ≥ 5× maxBet để làm
+  cái (đúng luật). Không phát hiện lỗi, không sửa code dev. Giới hạn:
+  kiểm chứng live bằng tab trình duyệt thật không hoàn thành trong lần
+  này — 4 lần thử đều gãy do môi trường (tunnel rotate 4 lần, VM
+  reset lần 11 giữa chừng, phiên đăng nhập dùng chung giữa các tab),
+  nên gameplay chạy qua gateway REST+WS thật của server đang chạy;
+  phần render tab Blackjack/profile đã được dev kiểm chứng live bằng
+  trình duyệt thật + test web. Dữ liệu test đã dọn (0 bàn, 0 ván,
+  0 điểm, 4 ví về 10.000).
 
 ## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
 
