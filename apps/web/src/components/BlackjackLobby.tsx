@@ -13,6 +13,9 @@ import { blackjackSeatName, type BlackjackTableView } from '@/lib/blackjack-tabl
  * and lands on the table page; a table the viewer already sits at
  * links straight in. Auth is the JWT from AUTH-01, read from
  * `localStorage` (`cpc_token`), same as the waiting room.
+ *
+ * XB-08 — admins also get a Close button on every open table
+ * (bets refunded, seats paid out, table CLOSED).
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -24,6 +27,8 @@ interface LobbyState {
   message: string | null;
   walletBalance: number | null;
   myTableIds: Set<string>;
+  /** XB-08 — admins see a Close button on every open table. */
+  isAdmin: boolean;
 }
 
 async function fetchJson<T>(token: string, path: string): Promise<T> {
@@ -43,6 +48,7 @@ export default function BlackjackLobby() {
     message: null,
     walletBalance: null,
     myTableIds: new Set(),
+    isAdmin: false,
   });
   const [name, setName] = useState('');
   const [minBet, setMinBet] = useState('100');
@@ -61,7 +67,7 @@ export default function BlackjackLobby() {
     try {
       const [lobby, me] = await Promise.all([
         fetchJson<{ tables: BlackjackTableView[]; total: number }>(token, '/api/blackjack/tables'),
-        fetchJson<{ id: string; chipBalance: number }>(token, '/api/users/me'),
+        fetchJson<{ id: string; chipBalance: number; role: string }>(token, '/api/users/me'),
       ]);
       setState({
         status: 'ready',
@@ -71,6 +77,7 @@ export default function BlackjackLobby() {
         myTableIds: new Set(
           lobby.tables.filter((t) => t.seats.some((s) => s.userId === me.id)).map((t) => t.id),
         ),
+        isAdmin: me.role === 'ADMIN',
       });
     } catch (err: unknown) {
       setState((prev) => ({
@@ -90,12 +97,44 @@ export default function BlackjackLobby() {
     const token = window.localStorage.getItem(TOKEN_KEY);
     if (token === null) {
       Promise.resolve().then(() =>
-        setState({ status: 'no-token', tables: [], message: null, walletBalance: null, myTableIds: new Set() }),
+        setState({ status: 'no-token', tables: [], message: null, walletBalance: null, myTableIds: new Set(), isAdmin: false }),
       );
       return;
     }
     void load(token);
   }, []);
+
+  // XB-08 — admin closes a table from the lobby: the open hand is
+  // cancelled (bets refunded) and every seat is paid out; the table
+  // drops off this list on the silent reload.
+  const [closingId, setClosingId] = useState<string | null>(null);
+
+  async function closeTable(tableId: string) {
+    const token = window.localStorage.getItem(TOKEN_KEY);
+    if (token === null || closingId !== null) return;
+    setError(null);
+    setClosingId(tableId);
+    try {
+      const res = await fetch(`${API_URL}/api/admin/blackjack/tables/${tableId}/close`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(
+          data?.error === 'table_closed'
+            ? 'That table is already closed.'
+            : 'Could not close the table — try again.',
+        );
+        return;
+      }
+      await load(token, true);
+    } catch {
+      setError('Could not reach the server — try again.');
+    } finally {
+      setClosingId(null);
+    }
+  }
 
   async function createTable() {
     const token = window.localStorage.getItem(TOKEN_KEY);
@@ -355,6 +394,16 @@ export default function BlackjackLobby() {
                           {joiningId === table.id ? 'Joining…' : 'Take a seat'}
                         </button>
                       </>
+                    )}
+                    {state.isAdmin && (
+                      <button
+                        type="button"
+                        disabled={closingId !== null}
+                        onClick={() => void closeTable(table.id)}
+                        className="rounded-md border border-danger bg-danger/10 px-3 py-2 text-sm font-medium text-danger transition-colors hover:bg-danger/20 disabled:opacity-50"
+                      >
+                        {closingId === table.id ? 'Closing…' : 'Close table'}
+                      </button>
                     )}
                   </div>
                 </li>

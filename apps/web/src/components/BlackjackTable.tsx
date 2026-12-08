@@ -29,11 +29,14 @@ import {
   type BlackjackTableView,
 } from '@/lib/blackjack-table';
 import {
+  appendChatMessage,
   displayName,
   formatCard,
   isRedSuit,
+  replaceChatHistory,
   seatPosition,
   type Card,
+  type ChatMessage,
 } from '@/lib/poker-table';
 
 /**
@@ -53,6 +56,11 @@ import {
  *
  * Layout reuses the poker table frame (`PokerTable.tsx`): the felt in
  * the main column, the action panel + activity feed in the side column.
+ *
+ * XB-08 — the side column also holds the table chat (scope
+ * `blackjack`, same `ChatMessage` shape + helpers as poker chat) and,
+ * for admins, the table controls: close the table (bets refunded,
+ * seats paid out) and kick a seated player.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -183,11 +191,23 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
   const [expandedHandId, setExpandedHandId] = useState<string | null>(null);
   const [handDetail, setHandDetail] = useState<BlackjackHandDetail | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
+  // XB-08 — table chat (scope `blackjack`) + admin controls.
+  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [chatDraft, setChatDraft] = useState('');
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [chatSending, setChatSending] = useState(false);
+  const [mutedUsers, setMutedUsers] = useState<ReadonlySet<string>>(new Set());
+  const [tableClosedNotice, setTableClosedNotice] = useState<string | null>(null);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+
+  const CHAT_MAX_LENGTH = 500;
 
   const socketRef = useRef<Socket | null>(null);
   const joinedRef = useRef(false);
   const feedKeyRef = useRef(0);
   const actionTimeoutRef = useRef<number | null>(null);
+  const chatTimeoutRef = useRef<number | null>(null);
 
   const hand = snapshot?.hand ?? null;
   const table: BlackjackTableView | null = snapshot?.table ?? null;
@@ -207,6 +227,8 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
   const mySeat = myBlackjackSeat(table, myId);
   const isAdmin = me?.role === 'ADMIN';
   const isSpectator = mySeat === null && isAdmin;
+  // XB-08 — muted in this table's chat (from `chat:muted` events).
+  const amMuted = myId !== null && mutedUsers.has(myId);
   const isMyTurn = isMyBlackjackTurn(hand, myId);
   const canBet = canBetBlackjack(table, hand, myId);
   const canDeal = canDealBlackjack(table, hand, myId);
@@ -528,6 +550,70 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
       pushFeed(`${nameOf(data.userId)} reconnected`);
     });
 
+    // XB-08 — table chat (CHAT-01/02, scope `blackjack`): history on
+    // join replaces the list; a new message appends (deduped by id —
+    // the sender gets both the ack and the broadcast); `chat:muted`
+    // keeps the muted set in sync.
+    socket.on('chat:history', (payload: unknown) => {
+      const data = payload as { scope: string; scopeId: string; messages: ChatMessage[] };
+      if (!data || typeof data !== 'object' || !Array.isArray(data.messages)) return;
+      if (data.scope === 'blackjack' && data.scopeId === tableId) {
+        setChat(replaceChatHistory(data.messages));
+      }
+    });
+
+    socket.on('chat:new_message', (payload: unknown) => {
+      const message = payload as ChatMessage;
+      if (!message || typeof message !== 'object' || typeof message.id !== 'string') return;
+      if (message.scope === 'blackjack' && message.scopeId === tableId) {
+        setChat((prev) => appendChatMessage(prev, message));
+      }
+    });
+
+    socket.on('chat:muted', (payload: unknown) => {
+      const data = payload as { scope: string; scopeId: string; userId: string; muted: boolean };
+      if (!data || typeof data !== 'object' || typeof data.userId !== 'string') return;
+      if (data.scope !== 'blackjack' || data.scopeId !== tableId) return;
+      setMutedUsers((prev) => {
+        const next = new Set(prev);
+        if (data.muted) next.add(data.userId);
+        else next.delete(data.userId);
+        return next;
+      });
+    });
+
+    // XB-08 — an admin closed this table over REST: the bets were
+    // refunded and the seats paid out server-side; mark the snapshot
+    // closed so the betting UI goes quiet, and say so in the feed.
+    socket.on('blackjack:table_closed', (payload: unknown) => {
+      const data = payload as { tableId: string };
+      if (!data || typeof data !== 'object' || data.tableId !== tableId) return;
+      setSnapshot((prev) =>
+        prev === null ? prev : { ...prev, table: { ...prev.table, status: 'CLOSED' } },
+      );
+      setTableClosedNotice('An admin closed this table — bets were refunded and seats paid out.');
+      pushFeed('An admin closed this table');
+    });
+
+    // XB-08 — an admin kicked a player: if it is me, leave the room
+    // and say so (the `leftTable` screen reuses the leave message);
+    // otherwise just note it — the fresh state follows.
+    socket.on('blackjack:player_kicked', (payload: unknown) => {
+      const data = payload as { tableId: string; userId: string };
+      if (!data || typeof data !== 'object' || data.tableId !== tableId) return;
+      if (data.userId === myIdRef.current) {
+        const kickedSocket = socketRef.current;
+        if (kickedSocket) {
+          kickedSocket.emit('blackjack:leave_table', { tableId });
+          kickedSocket.disconnect();
+        }
+        setLeftInfo('An admin removed you from this table — your seat chips were returned to your wallet.');
+        setLeftTable(true);
+      } else {
+        pushFeed(`${nameOf(data.userId)} was removed from the table by an admin`);
+      }
+    });
+
     socket.on('gateway:error', (payload: unknown) => {
       const data = payload as { error?: string; message?: string };
       pushFeed(`Error: ${data?.message ?? data?.error ?? 'unknown error'}`);
@@ -778,6 +864,127 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
     setLeftTable(true);
   }
 
+  // XB-08 — send one chat message to this table (scope `blackjack`).
+  // The server snapshots the display name + avatar, enforces the
+  // 500-char limit, the mute and the rate limit; a rejection surfaces
+  // the server's message. The broadcast echoes it back, deduped by id.
+  function sendChat() {
+    const socket = socketRef.current;
+    const text = chatDraft.trim();
+    if (!socket || text.length === 0 || chatSending) return;
+    setChatError(null);
+    setChatSending(true);
+    if (chatTimeoutRef.current !== null) window.clearTimeout(chatTimeoutRef.current);
+    chatTimeoutRef.current = window.setTimeout(() => {
+      setChatSending(false);
+      setChatError('No response from the server — try again.');
+    }, 5000);
+    socket.emit('chat:send', { scope: 'blackjack', scopeId: tableId, text }, (res: unknown) => {
+      if (chatTimeoutRef.current !== null) {
+        window.clearTimeout(chatTimeoutRef.current);
+        chatTimeoutRef.current = null;
+      }
+      setChatSending(false);
+      if (isAck(res) && !res.ok) {
+        if (res.error === 'muted') {
+          setMutedUsers((prev) => new Set(prev).add(myIdRef.current ?? ''));
+        }
+        setChatError(res.message ?? res.error ?? 'Could not send the message');
+      } else {
+        setChatDraft('');
+      }
+    });
+  }
+
+  // XB-08 — admin mute/unmute for one player in this table's chat
+  // (CHAT-02, same as poker). The server broadcasts `chat:muted`,
+  // which updates the muted set above.
+  function toggleMute(userId: string) {
+    const socket = socketRef.current;
+    if (!socket || !isAdmin) return;
+    socket.emit(
+      'chat:mute',
+      { scope: 'blackjack', scopeId: tableId, userId, muted: !mutedUsers.has(userId) },
+      (res: unknown) => {
+        if (isAck(res) && !res.ok) {
+          setChatError(res.message ?? res.error ?? 'Could not change the mute');
+        }
+      },
+    );
+  }
+
+  // XB-08 — admin closes this table: the open hand is cancelled
+  // (bets refunded), every seat is paid out, the table becomes
+  // CLOSED. The gateway tells the room (`blackjack:table_closed`).
+  async function closeTableAsAdmin() {
+    if (!isAdmin || adminBusy) return;
+    setAdminError(null);
+    setAdminBusy(true);
+    const token = window.localStorage.getItem(TOKEN_KEY);
+    let failed: string | undefined;
+    let refundedTotal = 0;
+    if (token !== null) {
+      try {
+        const res = await fetch(`${API_URL}/api/admin/blackjack/tables/${tableId}/close`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            refundedSeats: Array<{ userId: string; refundedChips: number }>;
+          };
+          refundedTotal = data.refundedSeats.reduce((sum, seat) => sum + seat.refundedChips, 0);
+        } else {
+          const data = (await res.json().catch(() => null)) as { error?: string } | null;
+          failed = data?.error;
+        }
+      } catch {
+        failed = 'network';
+      }
+    } else {
+      failed = 'unauthorized';
+    }
+    setAdminBusy(false);
+    if (failed) {
+      setAdminError(
+        failed === 'network'
+          ? 'Could not reach the server — try again.'
+          : failed === 'table_closed'
+            ? 'This table is already closed.'
+            : 'Could not close the table — try again.',
+      );
+      return;
+    }
+    setTableClosedNotice(
+      `You closed this table — ${refundedTotal.toLocaleString()} chips returned to players.`,
+    );
+    pushFeed('You closed this table');
+  }
+
+  // XB-08 — admin kicks one seated player: their seat chips go back
+  // to their wallet. Refused mid-hand (bet in the open hand, or
+  // dealing it) — close the table instead.
+  async function kickPlayerAsAdmin(userId: string) {
+    if (!isAdmin || adminBusy) return;
+    setAdminError(null);
+    setAdminBusy(true);
+    const result = await restCall(`/api/admin/blackjack/tables/${tableId}/kick`, { userId });
+    setAdminBusy(false);
+    if (!result.ok) {
+      setAdminError(
+        result.error === 'network'
+          ? 'Could not reach the server — try again.'
+          : result.error === 'has_active_bet'
+            ? 'That player still has a bet in the open hand — close the table instead.'
+            : result.error === 'dealer_of_active_hand'
+              ? 'That player is dealing the open hand — close the table instead.'
+              : 'Could not remove that player — try again.',
+      );
+      return;
+    }
+    pushFeed(`${nameOf(userId)} was removed from the table`);
+  }
+
   if (hasToken === null) {
     return <p className="text-sm text-text-muted">Loading the table…</p>;
   }
@@ -904,6 +1111,12 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
           <p className="mt-1 text-xs text-text-muted">
             Dealer {nameOf(hand?.dealerUserId ?? '')} shows {dealer?.value ?? '—'}
           </p>
+        </div>
+      )}
+
+      {tableClosedNotice !== null && (
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-4" role="status">
+          <p className="text-sm font-semibold">{tableClosedNotice}</p>
         </div>
       )}
 
@@ -1293,6 +1506,118 @@ export default function BlackjackTable({ tableId }: Readonly<{ tableId: string }
               </ul>
             )}
           </section>
+
+          {/* XB-08 — table chat (scope `blackjack`, same shape as poker chat). */}
+          <section className="rounded-lg border border-border bg-surface p-4" aria-label="Table chat">
+            <h2 className="mb-2 text-base font-semibold">Table chat</h2>
+            {chat.length === 0 ? (
+              <p className="text-sm text-text-muted">No messages yet — say hi to the table.</p>
+            ) : (
+              <ul className="flex max-h-64 flex-col gap-2 overflow-y-auto">
+                {chat.map((message) => (
+                  <li key={message.id} className="text-sm">
+                    <span className="text-xs text-text-muted">
+                      {new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {' · '}
+                    </span>
+                    <span className="font-medium">{message.displayName}</span>
+                    {mutedUsers.has(message.userId) && (
+                      <span className="ml-1 rounded-full bg-warning/15 px-1.5 text-[10px] font-medium text-warning">
+                        muted
+                      </span>
+                    )}
+                    <span>: {message.text}</span>
+                    {isAdmin && message.userId !== myId && (
+                      <button
+                        type="button"
+                        onClick={() => toggleMute(message.userId)}
+                        className="ml-2 rounded-md border border-border bg-surface-raised px-2 py-0.5 text-xs font-medium transition-colors hover:bg-surface"
+                      >
+                        {mutedUsers.has(message.userId) ? 'Unmute' : 'Mute'}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {amMuted && (
+              <p className="mt-2 text-sm text-warning">You are muted in this chat — an admin can unmute you.</p>
+            )}
+            <div className="mt-3 flex items-center gap-2">
+              <label className="sr-only" htmlFor="blackjack-chat-input">
+                Message the table
+              </label>
+              <input
+                id="blackjack-chat-input"
+                type="text"
+                value={chatDraft}
+                maxLength={CHAT_MAX_LENGTH}
+                disabled={amMuted}
+                onChange={(e) => setChatDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') sendChat();
+                }}
+                placeholder={amMuted ? 'You are muted in this chat' : 'Message the table'}
+                className="min-w-0 flex-1 rounded-md border border-border bg-surface-raised px-3 py-2 text-sm disabled:opacity-50"
+              />
+              <button
+                type="button"
+                onClick={sendChat}
+                disabled={chatDraft.trim().length === 0 || chatSending || amMuted}
+                className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
+              >
+                {chatSending ? 'Sending…' : 'Send'}
+              </button>
+            </div>
+            {chatDraft.length > 0 && (
+              <p className="mt-1 text-right text-xs text-text-muted">
+                {chatDraft.length}/{CHAT_MAX_LENGTH}
+              </p>
+            )}
+            {chatError !== null && <p className="mt-2 text-sm text-danger">{chatError}</p>}
+          </section>
+
+          {/* XB-08 — admin controls for this table. */}
+          {isAdmin && (
+            <section className="rounded-lg border border-border bg-surface p-4" aria-label="Admin controls">
+              <h2 className="mb-2 text-base font-semibold">Admin controls</h2>
+              <p className="text-sm text-text-muted">
+                Close the table to cancel the open hand (bets refunded) and pay every seat back to its wallet.
+                Kick removes one player — refused while they have a bet in the open hand or are dealing it.
+              </p>
+              <button
+                type="button"
+                disabled={adminBusy || table.status === 'CLOSED'}
+                onClick={() => void closeTableAsAdmin()}
+                className="mt-3 rounded-md border border-danger bg-danger/10 px-3 py-2 text-sm font-medium text-danger transition-colors hover:bg-danger/20 disabled:opacity-50"
+              >
+                {adminBusy ? 'Working…' : 'Close table'}
+              </button>
+              {table.seats.length > 0 && (
+                <ul className="mt-3 flex flex-col gap-2">
+                  {table.seats.map((seat) => (
+                    <li key={seat.id} className="flex items-center justify-between gap-2 text-sm">
+                      <span>
+                        {nameOf(seat.userId)} · {seat.chipBalance.toLocaleString()} chips
+                        {seat.userId === hand?.dealerUserId ? ' · Dealer' : ''}
+                      </span>
+                      {seat.userId !== myId && (
+                        <button
+                          type="button"
+                          disabled={adminBusy || table.status === 'CLOSED'}
+                          onClick={() => void kickPlayerAsAdmin(seat.userId)}
+                          className="rounded-md border border-border bg-surface-raised px-2 py-1 text-xs font-medium transition-colors hover:bg-surface disabled:opacity-50"
+                        >
+                          Kick
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {adminError !== null && <p className="mt-2 text-sm text-danger">{adminError}</p>}
+            </section>
+          )}
         </aside>
       </div>
 

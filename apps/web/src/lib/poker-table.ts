@@ -287,10 +287,12 @@ export function displayName(user: { fullName: string; nickname: string | null } 
  * CHAT-01 — one chat message, as received on `chat:new_message` /
  * `chat:history`. The display name + avatar are snapshotted server-side
  * at send time; `createdAt` is the server timestamp (ISO-8601).
+ * XB-08 — `blackjack` is the free-play table room
+ * (`blackjack-table:<id>`): same shape, same helpers as poker chat.
  */
 export interface ChatMessage {
   id: string;
-  scope: 'table' | 'tournament';
+  scope: 'table' | 'tournament' | 'blackjack';
   scopeId: string;
   userId: string;
   displayName: string;

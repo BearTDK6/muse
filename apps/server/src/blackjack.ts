@@ -508,6 +508,31 @@ export type BlackjackLeaveResult =
       reason: 'table_not_found' | 'not_seated' | 'has_active_bet' | 'dealer_of_active_hand';
     };
 
+/**
+ * XB-08 — admin closes a table: the open hand (if any) is cancelled
+ * with every bet refunded to its seat — a cancelled hand is a push
+ * for everyone, no cards were ever settled — then every seat's chips
+ * go back to its owner's wallet and the table becomes CLOSED.
+ */
+export type BlackjackCloseTableResult =
+  | {
+      ok: true;
+      table: BlackjackTableRecord;
+      /** The open hand that was cancelled, or null when there was none. */
+      cancelledHandId: string | null;
+      /** Chips returned from each seat to its owner's wallet. */
+      refundedSeats: Array<{ userId: string; refundedChips: number }>;
+    }
+  | { ok: false; reason: 'table_not_found' | 'table_closed' };
+
+/**
+ * XB-08 — admin kicks a player off a table: same chips as `leave`
+ * (the seat's full balance back to the wallet), same refusals — a
+ * player with a bet in the open hand, or dealing it, cannot be
+ * kicked mid-hand; the admin closes the table instead.
+ */
+export type BlackjackKickResult = BlackjackLeaveResult;
+
 export type BlackjackTopUpResult =
   | {
       ok: true;
@@ -549,6 +574,11 @@ export interface BlackjackTableStore {
   ): Promise<BlackjackTableRecord>;
   /** Open + in-play tables, oldest first. Closed tables are not listed. */
   listTables(): Promise<BlackjackTableRecord[]>;
+  /**
+   * XB-08 — every table including CLOSED ones, oldest first. The
+   * admin overview reads this; players only ever see `listTables`.
+   */
+  listAllTables(): Promise<BlackjackTableRecord[]>;
   findById(id: string): Promise<BlackjackTableRecord | null>;
   /**
    * Buy in: move `buyIn` chips wallet -> a new seat (lowest free seat
@@ -563,6 +593,19 @@ export interface BlackjackTableStore {
    * or is dealing it — those chips are at stake until XB-04 settles.
    */
   leave(tableId: string, userId: string): Promise<BlackjackLeaveResult>;
+  /**
+   * XB-08 — admin kick: exactly `leave`, but for another user (the
+   * admin is the caller, the kicked player owns the seat). Same
+   * refunds, same mid-hand refusals.
+   */
+  kick(tableId: string, userId: string): Promise<BlackjackKickResult>;
+  /**
+   * XB-08 — admin close: cancel the open hand (bets refunded to
+   * seats), refund every seat to its wallet, mark the table CLOSED.
+   * The gateway clears the table's live hand + timers when the REST
+   * route reports the close through `BlackjackGatewayEvents`.
+   */
+  closeTable(tableId: string): Promise<BlackjackCloseTableResult>;
   /** Top up a seat from the wallet (the "nạp thêm" half of XB-03). */
   topUp(tableId: string, userId: string, amount: number): Promise<BlackjackTopUpResult>;
   /**
@@ -778,6 +821,12 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   }
 
+  async listAllTables(): Promise<BlackjackTableRecord[]> {
+    return [...this.byId.values()].sort(
+      (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+    );
+  }
+
   async findById(id: string): Promise<BlackjackTableRecord | null> {
     return this.byId.get(id) ?? null;
   }
@@ -844,6 +893,55 @@ export class InMemoryBlackjackTableStore implements BlackjackTableStore {
     }
     table.seats = table.seats.filter((s) => s.id !== seat.id);
     return { ok: true, table, refundedChips, walletBalance };
+  }
+
+  async kick(tableId: string, userId: string): Promise<BlackjackKickResult> {
+    // XB-08 — a kick is a leave performed by an admin on another
+    // user's seat: same refund, same mid-hand refusals. The caller
+    // check (admin-only) lives in the REST route, not the store.
+    return this.leave(tableId, userId);
+  }
+
+  async closeTable(tableId: string): Promise<BlackjackCloseTableResult> {
+    const table = this.byId.get(tableId);
+    if (!table) return { ok: false, reason: 'table_not_found' };
+    if (table.status === 'CLOSED') return { ok: false, reason: 'table_closed' };
+    // Cancel the open hand first: every bet goes back to its seat, so
+    // a cancelled hand is a push for everyone — nobody loses chips
+    // to a table that no longer exists.
+    let cancelledHandId: string | null = null;
+    const hand = this.currentHand(table);
+    if (hand && UNSETTLED_HAND_STATUSES.includes(hand.status)) {
+      const bets = this.handBets.get(hand.id);
+      if (bets) {
+        for (const bet of bets.values()) {
+          const seat = this.activeSeat(table, bet.userId);
+          if (seat) seat.chipBalance += bet.bet;
+        }
+      }
+      hand.status = 'CANCELLED';
+      hand.completedAt = new Date();
+      cancelledHandId = hand.id;
+    }
+    // Then refund every seat to its owner's wallet. The seat is
+    // deactivated before the wallet credit awaits (same as `leave`),
+    // so a concurrent leave cannot refund twice.
+    const refundedSeats: Array<{ userId: string; refundedChips: number }> = [];
+    for (const seat of [...table.seats]) {
+      if (!seat.isActive) continue;
+      const refundedChips = seat.chipBalance;
+      seat.isActive = false;
+      const walletBalance = await this.wallets.adjustWallet(seat.userId, refundedChips);
+      if (walletBalance === null) {
+        seat.isActive = true;
+        throw new Error('blackjack closeTable: wallet credit failed for an existing user');
+      }
+      refundedSeats.push({ userId: seat.userId, refundedChips });
+    }
+    table.seats = [];
+    table.status = 'CLOSED';
+    table.currentHandId = null;
+    return { ok: true, table, cancelledHandId, refundedSeats };
   }
 
   async topUp(tableId: string, userId: string, amount: number): Promise<BlackjackTopUpResult> {

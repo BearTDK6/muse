@@ -192,10 +192,13 @@ import { deriveFullName, type UserStore } from './users.ts';
  * - `chat:send` (`{ scope, scopeId, text }`) posts one message. Scope
  *   `table` is only for the seated players of that table (admins may
  *   spectate + speak); scope `tournament` is only for the registered
- *   players of that tournament (or admins). The message carries the
- *   sender's display name + avatar (snapshotted from the user record)
- *   and a server timestamp, and is broadcast as `chat:new_message`
- *   to the scope's room — so table chat never leaves its table, and
+ *   players of that tournament (or admins). XB-08 adds scope
+ *   `blackjack`: the same rule at a free-play blackjack table
+ *   (seated players + spectating admins, room
+ *   `blackjack-table:<id>`). The message carries the sender's
+ *   display name + avatar (snapshotted from the user record) and a
+ *   server timestamp, and is broadcast as `chat:new_message` to the
+ *   scope's room — so table chat never leaves its table, and
  *   tournament chat reaches every registered player at any table.
  * - History: joining a room also sends `chat:history` (recent
  *   messages, oldest first) to the joining socket only, so a player
@@ -372,6 +375,19 @@ export interface GatewayDeps {
  */
 export interface BlackjackGatewayEvents {
   onBlackjackBetPlaced?: (tableId: string) => void;
+  /**
+   * XB-08 — the admin closed the table over REST: the gateway clears
+   * the table's live hand + timers and tells the room, so seated
+   * clients stop waiting on a hand that will never settle.
+   */
+  onBlackjackTableClosed?: (tableId: string) => void;
+  /**
+   * XB-08 — the admin kicked a player over REST: the gateway drops
+   * that player's sockets from the room and tells the room, so the
+   * kicked client leaves the table at once instead of on its next
+   * refresh.
+   */
+  onBlackjackPlayerKicked?: (tableId: string, userId: string) => void;
 }
 
 export interface GatewaySocketData {
@@ -954,6 +970,50 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       void armBlackjackBettingTimer(tableId).then(() => {
         void emitBlackjackStateToRoom(tableId);
       });
+    };
+    // XB-08 — admin close over REST: the store already refunded the
+    // bets + seats and marked the table CLOSED; the live side drops
+    // the hand, the timers and the per-socket seat tracking, then
+    // tells the room the table is gone.
+    deps.blackjackEvents.onBlackjackTableClosed = (tableId: string) => {
+      blackjackGameStates.clearHand(tableId);
+      clearBlackjackBettingTimer(tableId);
+      clearBlackjackTurnTimer(tableId);
+      for (const tablesForSocket of blackjackSeatedBySocket.values()) {
+        tablesForSocket.delete(tableId);
+      }
+      io.to(blackjackTableRoomId(tableId)).emit('blackjack:table_closed', {
+        tableId,
+        serverTime: new Date().toISOString(),
+      });
+    };
+    // XB-08 — admin kick over REST: the store already refunded the
+    // seat; drop the kicked player's sockets from the room (they
+    // hear `blackjack:player_kicked` too, so the UI leaves at once)
+    // and push the fresh state to everyone left.
+    deps.blackjackEvents.onBlackjackPlayerKicked = (tableId: string, userId: string) => {
+      void (async () => {
+        const roomSockets = await io.in(blackjackTableRoomId(tableId)).fetchSockets();
+        const kickedAt = new Date().toISOString();
+        for (const roomSocket of roomSockets) {
+          if ((roomSocket.data as GatewaySocketData).userId !== userId) continue;
+          // The kicked socket leaves the room below, so it would miss
+          // the room broadcast — tell it directly first.
+          roomSocket.emit('blackjack:player_kicked', {
+            tableId,
+            userId,
+            serverTime: kickedAt,
+          });
+          blackjackSeatedBySocket.get(roomSocket.id)?.delete(tableId);
+          await roomSocket.leave(blackjackTableRoomId(tableId));
+        }
+        io.to(blackjackTableRoomId(tableId)).emit('blackjack:player_kicked', {
+          tableId,
+          userId,
+          serverTime: kickedAt,
+        });
+        await emitBlackjackStateToRoom(tableId);
+      })();
     };
   }
 
@@ -1662,6 +1722,9 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         tablesForSocket.add(tableId);
       }
       socket.emit('blackjack:state', await blackjackSnapshot(table, userId));
+      // XB-08 — a joining socket also gets the table's chat history,
+      // like a poker table join (CHAT-01).
+      emitChatHistory(socket, 'blackjack', tableId);
       // Lazy-arm the betting timer: a hand opened before this server
       // started (or a missed REST hook) still gets its 20s window.
       await armBlackjackBettingTimer(tableId);
@@ -1868,6 +1931,8 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
         armBlackjackTurnTimer(tableId, hand);
       }
       socket.emit('blackjack:state', await blackjackSnapshot(table, userId));
+      // XB-08 — chat history, like a fresh join (CHAT-01).
+      emitChatHistory(socket, 'blackjack', tableId);
       if (resumed) {
         io.to(blackjackTableRoomId(tableId)).emit('blackjack:player_reconnected', {
           tableId,
@@ -1878,10 +1943,12 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       ok(ack, { tableId, reconnected: resumed, graceRemainingMs: graceRemaining });
     });
 
-    // CHAT-01 — post one chat message to a table room or a tournament
-    // room. Table chat is only for the seated players of that table
-    // (admins may spectate + speak); tournament chat is only for the
-    // registered players of that tournament (or admins). The message
+    // CHAT-01 — post one chat message to a table room, a tournament
+    // room, or a blackjack table room (XB-08). Table chat is only for
+    // the seated players of that table (admins may spectate + speak);
+    // tournament chat is only for the registered players of that
+    // tournament (or admins); blackjack chat is only for the seated
+    // players of that blackjack table (or admins). The message
     // carries the sender's display name + avatar (snapshotted from the
     // user record) and a server timestamp, and is broadcast to the
     // scope's room as `chat:new_message` — table chat never leaves its
@@ -1903,7 +1970,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       }
       const scope = payload['scope'];
       if (!isChatScope(scope)) {
-        fail(socket, ack, 'invalid_payload', 'chat:send requires scope "table" or "tournament"');
+        fail(socket, ack, 'invalid_payload', 'chat:send requires scope "table", "tournament" or "blackjack"');
         return;
       }
       const scopeId = stringField(payload, 'scopeId');
@@ -1940,6 +2007,26 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           return;
         }
         roomId = tableRoomId(scopeId);
+      } else if (scope === 'blackjack') {
+        // XB-08 — blackjack table chat: same rule as a poker table,
+        // against the blackjack store; the room is the table's
+        // `blackjack-table:<id>` room, so messages never leak to a
+        // poker table (or another blackjack table).
+        if (!blackjack) {
+          fail(socket, ack, 'blackjack_unavailable', 'blackjack tables are not available on this server');
+          return;
+        }
+        const bjTable = await blackjack.findById(scopeId);
+        if (!bjTable) {
+          fail(socket, ack, 'blackjack_table_not_found', `blackjack table ${scopeId} does not exist`);
+          return;
+        }
+        const seated = bjTable.seats.some((seat) => seat.userId === userId && seat.isActive);
+        if (!seated && !isAdmin) {
+          fail(socket, ack, 'not_seated', 'only seated players may chat at this blackjack table');
+          return;
+        }
+        roomId = blackjackTableRoomId(scopeId);
       } else {
         const tournament = await tournaments.findById(scopeId);
         if (!tournament) {
@@ -2009,7 +2096,7 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
       }
       const scope = payload['scope'];
       if (!isChatScope(scope)) {
-        fail(socket, ack, 'invalid_payload', 'chat:mute requires scope "table" or "tournament"');
+        fail(socket, ack, 'invalid_payload', 'chat:mute requires scope "table", "tournament" or "blackjack"');
         return;
       }
       const scopeId = stringField(payload, 'scopeId');
@@ -2040,6 +2127,18 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           const table = await tables.findById(scopeId);
           if (!table) {
             fail(socket, ack, 'table_not_found', `table ${scopeId} does not exist`);
+            return;
+          }
+        } else if (scope === 'blackjack') {
+          // XB-08 — mute in a blackjack room: the room must exist in
+          // the blackjack store; the mute itself is scope-agnostic.
+          if (!blackjack) {
+            fail(socket, ack, 'blackjack_unavailable', 'blackjack tables are not available on this server');
+            return;
+          }
+          const bjTable = await blackjack.findById(scopeId);
+          if (!bjTable) {
+            fail(socket, ack, 'blackjack_table_not_found', `blackjack table ${scopeId} does not exist`);
             return;
           }
         } else {
@@ -2077,7 +2176,12 @@ export function createGateway(httpServer: HttpServer, deps: GatewayDeps): Socket
           }
         }
         const serverTime = new Date().toISOString();
-        const roomId = scope === 'table' ? tableRoomId(scopeId) : tournamentRoomId(scopeId);
+        const roomId =
+          scope === 'table'
+            ? tableRoomId(scopeId)
+            : scope === 'blackjack'
+              ? blackjackTableRoomId(scopeId)
+              : tournamentRoomId(scopeId);
         io.to(roomId).emit('chat:muted', { scope, scopeId, userId: targetUserId, muted, mutedUntil, serverTime });
         ok(ack, { scope, scopeId, userId: targetUserId, muted, mutedUntil });
       } catch {

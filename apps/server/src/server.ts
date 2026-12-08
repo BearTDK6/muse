@@ -2235,6 +2235,141 @@ export function createAppServer(config: AppConfig): Server {
         return;
       }
 
+      // GET /api/admin/blackjack/tables — XB-08: every blackjack
+      // table including CLOSED ones, oldest first, with seats +
+      // public profiles. Admin-only: anonymous → 401, player → 403.
+      // Players see the same open tables through
+      // GET /api/blackjack/tables; this one is the admin's list.
+      if (req.method === 'GET' && url.pathname === '/api/admin/blackjack/tables') {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer <redacted> is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const all = await blackjack.listAllTables();
+        const tables: Array<Record<string, unknown>> = [];
+        for (const table of all) tables.push(await enrichBlackjackTable(table));
+        sendJson(res, 200, { tables });
+        return;
+      }
+
+      // POST /api/admin/blackjack/tables/:id/close — XB-08: admin
+      // closes a table. The open hand (if any) is cancelled with
+      // every bet refunded to its seat, every seat's chips go back
+      // to its owner's wallet, and the table becomes CLOSED.
+      // Already closed → 409 `table_closed`; unknown table → 404.
+      // The gateway hook clears the live hand + timers and tells
+      // the room (`blackjack:table_closed`).
+      const blackjackAdminCloseMatch =
+        req.method === 'POST'
+          ? /^\/api\/admin\/blackjack\/tables\/([^/]+)\/close$/.exec(url.pathname)
+          : null;
+      if (blackjackAdminCloseMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer <redacted> is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const result = await blackjack.closeTable(blackjackAdminCloseMatch[1]!);
+        if (!result.ok) {
+          if (result.reason === 'table_not_found') {
+            sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          } else {
+            sendJson(res, 409, { error: 'table_closed', message: 'Blackjack table is already closed' });
+          }
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'blackjack.table.close',
+          entity: 'BlackjackTable',
+          entityId: result.table.id,
+          detail: {
+            cancelledHandId: result.cancelledHandId,
+            refundedSeats: result.refundedSeats,
+          },
+        });
+        blackjackEvents.onBlackjackTableClosed?.(result.table.id);
+        sendJson(res, 200, {
+          table: await enrichBlackjackTable(result.table),
+          cancelledHandId: result.cancelledHandId,
+          refundedSeats: result.refundedSeats,
+        });
+        return;
+      }
+
+      // POST /api/admin/blackjack/tables/:id/kick — XB-08: admin
+      // kicks one player off a table (`{ userId }`). The seat's full
+      // chip balance goes back to that player's wallet. Refused
+      // while the player has a bet in the open hand (409
+      // `has_active_bet`) or is dealing it (409
+      // `dealer_of_active_hand`) — close the table instead. No seat
+      // → 404 `not_seated`. The gateway hook drops the kicked
+      // player's sockets from the room (`blackjack:player_kicked`).
+      const blackjackAdminKickMatch =
+        req.method === 'POST'
+          ? /^\/api\/admin\/blackjack\/tables\/([^/]+)\/kick$/.exec(url.pathname)
+          : null;
+      if (blackjackAdminKickMatch) {
+        const caller = await authenticate(req, users, auth.jwtSecret);
+        if (!caller) {
+          sendJson(res, 401, { error: 'unauthorized', message: 'A valid Bearer <redacted> is required' });
+          return;
+        }
+        if (caller.role !== 'ADMIN') {
+          sendJson(res, 403, { error: 'forbidden', message: 'Admin role is required' });
+          return;
+        }
+        const body = await readJsonBody(req).catch(() => null);
+        const targetUserId =
+          isRecord(body) && typeof body['userId'] === 'string' ? body['userId'].trim() : '';
+        if (targetUserId === '') {
+          sendJson(res, 400, { error: 'validation_error', message: 'userId is required' });
+          return;
+        }
+        const result = await blackjack.kick(blackjackAdminKickMatch[1]!, targetUserId);
+        if (!result.ok) {
+          if (result.reason === 'table_not_found') {
+            sendJson(res, 404, { error: 'not_found', message: 'Blackjack table not found' });
+          } else if (result.reason === 'not_seated') {
+            sendJson(res, 404, { error: 'not_seated', message: 'That player has no seat at this table' });
+          } else if (result.reason === 'dealer_of_active_hand') {
+            sendJson(res, 409, {
+              error: 'dealer_of_active_hand',
+              message: 'The dealer cannot be kicked while a hand is in play',
+            });
+          } else {
+            sendJson(res, 409, {
+              error: 'has_active_bet',
+              message: 'That player cannot be kicked while their bet is in an open hand',
+            });
+          }
+          return;
+        }
+        await audit.write({
+          actorId: caller.id,
+          action: 'blackjack.table.kick',
+          entity: 'BlackjackTable',
+          entityId: result.table.id,
+          detail: { userId: targetUserId, refundedChips: result.refundedChips },
+        });
+        blackjackEvents.onBlackjackPlayerKicked?.(result.table.id, targetUserId);
+        sendJson(res, 200, {
+          table: await enrichBlackjackTable(result.table),
+          refundedChips: result.refundedChips,
+          walletBalance: result.walletBalance,
+        });
+        return;
+      }
+
       sendJson(res, 404, { error: 'not_found', path: url.pathname });
     })().catch((err: unknown) => {
       console.error('Unhandled request error:', err);

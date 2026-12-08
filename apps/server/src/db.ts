@@ -4,9 +4,11 @@ import type { Card } from '@company-poker-club/poker-engine';
 import type { AuditLogEntry, AuditLogInput, AuditLogStore } from './audit.ts';
 import type {
   BlackjackBetResult,
+  BlackjackCloseTableResult,
   BlackjackDealInput,
   BlackjackDealResult,
   BlackjackJoinResult,
+  BlackjackKickResult,
   BlackjackLeaveResult,
   BlackjackOpenHand,
   BlackjackSettleInput,
@@ -657,6 +659,14 @@ export class PrismaBlackjackTableStore implements BlackjackTableStore {
     return rows.map(toBlackjackTableRecord);
   }
 
+  async listAllTables(): Promise<BlackjackTableRecord[]> {
+    const rows = await this.db.blackjackTable.findMany({
+      include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map(toBlackjackTableRecord);
+  }
+
   async findById(id: string): Promise<BlackjackTableRecord | null> {
     const row = await this.db.blackjackTable.findUnique({
       where: { id },
@@ -768,6 +778,81 @@ export class PrismaBlackjackTableStore implements BlackjackTableStore {
       } as const;
     });
     return result;
+  }
+
+  async kick(tableId: string, userId: string): Promise<BlackjackKickResult> {
+    // XB-08 — a kick is a leave performed by an admin on another
+    // user's seat: same refund, same mid-hand refusals. The caller
+    // check (admin-only) lives in the REST route, not the store.
+    return this.leave(tableId, userId);
+  }
+
+  async closeTable(tableId: string): Promise<BlackjackCloseTableResult> {
+    return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const table = await tx.blackjackTable.findUnique({
+        where: { id: tableId },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+      if (!table) return { ok: false, reason: 'table_not_found' } as const;
+      if (table.status === 'CLOSED') return { ok: false, reason: 'table_closed' } as const;
+      // Cancel the open hand first: every bet goes back to its seat.
+      // The players read as a push (bet back, no win/loss), and the
+      // hand never reaches history/stats — those only read SETTLED.
+      let cancelledHandId: string | null = null;
+      if (table.currentHandId) {
+        const hand = await tx.blackjackHand.findUnique({
+          where: { id: table.currentHandId },
+          include: { players: true },
+        });
+        if (hand && ['BETTING', 'PLAYING', 'DEALER_PLAY'].includes(hand.status)) {
+          for (const player of hand.players) {
+            const seat = table.seats.find(
+              (entry) => entry.userId === player.userId && entry.isActive,
+            );
+            if (seat && player.bet > 0n) {
+              await tx.blackjackSeat.update({
+                where: { id: seat.id },
+                data: { chipBalance: { increment: player.bet } },
+              });
+            }
+            await tx.blackjackHandPlayer.update({
+              where: { id: player.id },
+              data: { status: 'DONE', result: 'push', payout: player.bet },
+            });
+          }
+          await tx.blackjackHand.update({
+            where: { id: hand.id },
+            data: { status: 'CANCELLED', completedAt: new Date() },
+          });
+          cancelledHandId = hand.id;
+        }
+      }
+      // Then refund every seat to its owner's wallet and remove it.
+      const refundedSeats: Array<{ userId: string; refundedChips: number }> = [];
+      const seats = await tx.blackjackSeat.findMany({
+        where: { tableId, isActive: true },
+      });
+      for (const seat of seats) {
+        const refundedChips = Number(seat.chipBalance);
+        await tx.user.update({
+          where: { id: seat.userId },
+          data: { chipBalance: { increment: seat.chipBalance } },
+        });
+        await tx.blackjackSeat.delete({ where: { id: seat.id } });
+        refundedSeats.push({ userId: seat.userId, refundedChips });
+      }
+      const updated = await tx.blackjackTable.update({
+        where: { id: tableId },
+        data: { status: 'CLOSED', currentHandId: null },
+        include: { seats: { orderBy: { seatNumber: 'asc' } } },
+      });
+      return {
+        ok: true,
+        table: toBlackjackTableRecord(updated),
+        cancelledHandId,
+        refundedSeats,
+      } as const;
+    });
   }
 
   async topUp(tableId: string, userId: string, amount: number): Promise<BlackjackTopUpResult> {

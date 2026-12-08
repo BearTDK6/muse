@@ -42,6 +42,14 @@ import { randomUUID } from 'node:crypto';
  *   and never breaks a join or a game action. Mutes live in their
  *   own store, so `chat:mute` keeps working even when the message
  *   store is dead.
+ *
+ * XB-08 — the same store + moderation also serve the free-play
+ * blackjack tables, under scope `blackjack` (room
+ * `blackjack-table:<id>`): only the players seated at that table
+ * (and admins spectating it) ever see these messages, exactly like
+ * the poker `table` scope. The mute store is scope-agnostic, so a
+ * mute in a blackjack room never silences the same user at a poker
+ * table, and vice versa.
  */
 
 /** How many messages of history a room keeps (and a join receives). */
@@ -58,7 +66,8 @@ export const CHAT_RATE_LIMIT_MAX_MESSAGES = 10;
 /** … inside this sliding window (ms). */
 export const CHAT_RATE_LIMIT_WINDOW_MS = 10_000;
 
-export type ChatScope = 'table' | 'tournament';
+/** XB-08 — a blackjack table's chat room. Same rules as `table`: only the seated players of that blackjack table (and admins spectating it) may send or receive. */
+export type ChatScope = 'table' | 'tournament' | 'blackjack';
 
 /** One chat message, as broadcast on `chat:new_message` / `chat:history`. */
 export interface ChatMessage {
@@ -122,9 +131,9 @@ function roomKey(scope: ChatScope, scopeId: string): string {
   return `${scope}:${scopeId}`;
 }
 
-/** True for the two scopes `chat:send` accepts. */
+/** True for the scopes `chat:send` / `chat:mute` accept. */
 export function isChatScope(value: unknown): value is ChatScope {
-  return value === 'table' || value === 'tournament';
+  return value === 'table' || value === 'tournament' || value === 'blackjack';
 }
 
 /**
@@ -178,7 +187,7 @@ export interface ChatRateLimiter {
 /**
  * Per-user anti-spam rate limit (PRD CHAT-08): at most
  * `CHAT_RATE_LIMIT_MAX_MESSAGES` accepted messages per
- * `CHAT_RATE_LIMIT_WINDOW_MS` sliding window, across both scopes —
+ * `CHAT_RATE_LIMIT_WINDOW_MS` sliding window, across all scopes —
  * a burst in table chat also spends the tournament-chat budget, so a
  * spammer cannot dodge the limit by switching tabs. Only accepted
  * messages are recorded: a rejected message never consumes budget.
