@@ -1910,8 +1910,8 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   0 điểm, 4 ví về 10.000).
 
 ### XB-08 — [Muse] Chat trong bàn + admin xì rách
-- Status: **dev-done** (2026-12-08) — Issue GitHub #73 (đã đóng);
-  QA issue #93 (chờ QA).
+- Status: **qa-passed** (2026-12-08) — Issue GitHub #73 (đã đóng);
+  QA issue #93 (đã đóng).
 - Đã làm: chat scope `blackjack` tái dùng `chat.ts` + `ChatMessage`
   (room `blackjack-table:<id>`): chỉ người ngồi ở bàn (và admin xem
   bàn) mới gửi/nhận; history khi `blackjack:join_table`/`reconnect`;
@@ -1924,8 +1924,9 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   `POST .../close`, `POST .../kick` (admin-only, audit
   `blackjack.table.close`/`kick`); gateway báo room
   `blackjack:table_closed` / `blackjack:player_kicked`, dọn live hand
-  + timer; web: panel "Table chat" + mục "Admin controls" (Close
-  table, Kick, Mute/Unmute) trong `BlackjackTable`, nút "Close table"
+  + timer; web: panel "Table chat" (nút Mute/Unmute cạnh từng tin
+  nhắn, chỉ admin thấy) + mục "Admin controls" (Close table, Kick
+  từng ghế) trong `BlackjackTable`, nút "Close table"
   ở `BlackjackLobby`; test mới `blackjack-08.test.ts` (server 6 +
   web 3).
 - Kiểm chứng dev: `npm test` 669/669; lint 0 errors (3 warning
@@ -1948,6 +1949,25 @@ hồ mỗi ván; buy-in chip ví → ghế, rời bàn trả chip. Plan tổng t
   tự settle, bàn về OPEN) — sự cố thoáng qua không tái hiện được, đã
   ghi vào issue QA #93. Dữ liệu test đã dọn (0 bàn mở, 0 ván mở,
   4 ví về 10.000).
+- QA #93 (2026-12-08): **QA ĐẠT** (không sửa code dev). Kiểm chứng độc
+  lập trên commit dev `5c3ea24`: `npm test` **673/673** (gồm 4 kiểm
+  chứng biên mới `qa-xb08-checks.test.ts`, giữ lại làm regression),
+  lint 0 errors, typecheck + `next build` pass. Kiểm chứng biên đều
+  PASS — close khi PLAYING, kick 409 qua REST, 500 ký tự + rate
+  limit, không lọt bàn khác, admin chưa ngồi vẫn nói được, mute
+  theo phòng. Live qua REST + Socket.IO thật: timer tự deal sau
+  20,0s/20,3s (ghi chú ván kẹt của dev không tái hiện được; 1 lần
+  ván bỏ qua PLAYING vì người chơi duy nhất được xì dách — đúng
+  luật), kick 409/200 đúng, close khi PLAYING hoàn đủ, ván
+  CANCELLED không rò history/leaderboard, bảo toàn chip. Live bằng
+  trình duyệt thật (bàn "QA XB-08 Browser"): panel chat + gửi/nhận
+  được, nguyen không thấy Admin controls, admin thấy nút Close table
+  ở lobby + Admin controls, Mute → "Unmute" + huy hiệu "muted" →
+  Unmute trở lại, Close table → CLOSED + "5,000 chips returned to
+  players". Đính chính: nút Mute/Unmute nằm cạnh từng tin nhắn
+  trong panel chat, không nằm trong mục Admin controls (đã sửa câu
+  chữ ở trên). Dữ liệu test đã dọn (0 bàn, 0 ván, 0 ghế, 0 điểm
+  Blackjack, 5 ví về 10.000).
 
 ## VUA TIẾNG VIỆT — Đại Chiến Tết 2027 (post-breakdown)
 
